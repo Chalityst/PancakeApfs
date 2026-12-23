@@ -4,6 +4,7 @@ struct Drive: Identifiable, Equatable, Sendable {
     let id: String          // e.g. disk1s4
     let name: String
     let size: Int64
+    let free: Int64?        // nil when not mounted
     let mountPoint: String?
     let isWritable: Bool
     let isWindowsSystem: Bool
@@ -48,9 +49,8 @@ enum DriveService {
         let files = FileManager.default
         return DriverStatus(
             hasMacFUSE: files.fileExists(atPath: "/Library/Filesystems/macfuse.fs"),
-            hasNTFS3G: ["/usr/local/bin", "/opt/homebrew/bin"].contains {
-                files.isExecutableFile(atPath: $0 + "/ntfs-3g")
-                    && files.isExecutableFile(atPath: $0 + "/ntfs-3g.probe")
+            hasNTFS3G: ["ntfs-3g", "ntfs-3g.probe"].allSatisfy {
+                Bundle.main.path(forAuxiliaryExecutable: $0) != nil
             })
     }
 
@@ -81,6 +81,7 @@ enum DriveService {
             return Drive(id: id,
                          name: label.isEmpty ? (mountName ?? "Untitled") : label,
                          size: size,
+                         free: mount.flatMap { freeSpace(at: $0.path) },
                          mountPoint: mount?.path,
                          isWritable: viaFuse && !options.contains("read-only"),
                          isWindowsSystem: isSystem)
@@ -129,7 +130,7 @@ enum DriveService {
         case "16", "busy": return "The drive is in use. Close its files and windows, then try again."
         case "19": return "macOS denied access to the disk. Allow PancakeApfs under Privacy & Security > Full Disk Access."
         case "21": return "macFUSE could not mount it. Allow macFUSE in Privacy & Security, restart, then try again."
-        case "driver": return "ntfs-3g is not installed."
+        case "driver": return "The NTFS driver is missing from the app. Install PancakeApfs again from the .dmg."
         case "notntfs": return "This is not an NTFS drive."
         case "readonly": return "It mounted, but only as read-only."
         case "flushing": return "Data is still being written. Wait before you eject the drive or restart."
@@ -151,6 +152,11 @@ enum DriveService {
                           options: String(line[open.upperBound...]))
         }
         return result
+    }
+
+    private static func freeSpace(at path: String) -> Int64? {
+        let values = try? FileManager.default.attributesOfFileSystem(forPath: path)
+        return (values?[.systemFreeSize] as? NSNumber)?.int64Value
     }
 
     static func shellQuote(_ text: String) -> String {

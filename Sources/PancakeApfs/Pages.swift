@@ -31,6 +31,26 @@ struct SidebarRow: View {
     }
 }
 
+struct SpaceBar: View {
+    let size: Int64
+    let free: Int64
+
+    private var used: Double {
+        size > 0 ? min(max(1 - Double(free) / Double(size), 0), 1) : 0
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ProgressView(value: used).tint(used > 0.9 ? .red : .accentColor)
+            Text("\(text(free)) free of \(text(size))").font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private func text(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
 struct CommandRow: View {
     let title: String
     let command: String
@@ -55,28 +75,30 @@ struct DriverPage: View {
     let status: DriverStatus
     var body: some View {
         Form {
-            Section("Installed") {
-                row("macFUSE", status.hasMacFUSE)
-                row("ntfs-3g", status.hasNTFS3G)
+            Section("Status") {
+                row("NTFS driver (ntfs-3g)", status.hasNTFS3G, yes: "Built in", no: "Missing")
+                row("macFUSE", status.hasMacFUSE, yes: "Installed", no: "Not installed")
             }
-            Section("Install in Terminal") {
-                CommandRow(title: "1. Developer tools", command: "xcode-select --install")
-                CommandRow(title: "2. macFUSE", command: "brew install --cask macfuse")
-                CommandRow(title: "3. ntfs-3g", command: "brew install gromgit/fuse/ntfs-3g-mac")
+            Section("Install macFUSE") {
+                Text("1. Download macFUSE and open its installer.")
+                Text("2. Allow it in System Settings > Privacy & Security.")
+                Text("3. Restart your Mac.")
+                Link("Download macFUSE", destination: URL(string: "https://macfuse.github.io")!)
             }
-            Section {
-                Text("Allow macFUSE in System Settings > Privacy & Security, then restart.")
-                Link("Get Homebrew", destination: URL(string: "https://brew.sh")!)
+            Section("About ntfs-3g") {
+                Text("ntfs-3g is free software under the GNU GPL. Its license is included in the app.")
+                    .foregroundStyle(.secondary)
+                Link("Source code", destination: URL(string: "https://github.com/tuxera/ntfs-3g/releases/tag/2026.9.28")!)
             }
         }
         .formStyle(.grouped)
     }
 
-    private func row(_ name: String, _ installed: Bool) -> some View {
+    private func row(_ name: String, _ ok: Bool, yes: String, no: String) -> some View {
         LabeledContent(name) {
-            Label(installed ? "Installed" : "Not installed",
-                  systemImage: installed ? "checkmark.circle.fill" : "xmark.circle")
-                .foregroundStyle(installed ? Color.green : Color.secondary)
+            Label(ok ? yes : no,
+                  systemImage: ok ? "checkmark.circle.fill" : "xmark.circle")
+                .foregroundStyle(ok ? Color.green : Color.secondary)
         }
     }
 }

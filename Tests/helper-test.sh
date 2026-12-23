@@ -9,7 +9,7 @@ sed -e "s|^DISKUTIL=.*|DISKUTIL=$T/bin/diskutil|" -e "s|^MOUNT=.*|MOUNT=$T/bin/m
     -e "s|^UMOUNT=.*|UMOUNT=$T/bin/umount|" \
     -e "s|^PLUTIL=.*|PLUTIL=$T/bin/plutil|" -e "s|^PGREP=.*|PGREP=$T/bin/pgrep|" \
     -e "s|^VOLUMES=.*|VOLUMES=$T/Volumes|" -e "s|^LOG=.*|LOG=$T/log|" \
-    -e "s|^DRIVER_DIRS=.*|DRIVER_DIRS=$T/bin|" ../Resources/pancake-helper.sh > "$T/helper"
+    -e "s|^DRIVER_DIR=.*|DRIVER_DIR=$T/bin|" ../Resources/pancake-helper.sh > "$T/helper"
 
 cat > "$T/bin/diskutil" <<'X'
 #!/bin/bash

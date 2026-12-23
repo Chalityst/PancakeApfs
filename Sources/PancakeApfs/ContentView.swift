@@ -72,10 +72,18 @@ struct ContentView: View {
             }
             Section {
                 ForEach(model.drives.filter { matches($0.name) }) { drive in
-                    SidebarRow(title: drive.name,
-                               symbol: drive.isWindowsSystem ? "desktopcomputer" : "internaldrive.fill",
-                               color: drive.isWindowsSystem ? .blue : .gray)
-                        .tag(Page.drive(drive.id))
+                    HStack {
+                        SidebarRow(title: drive.name,
+                                   symbol: drive.isWindowsSystem ? "desktopcomputer" : "internaldrive.fill",
+                                   color: drive.isWindowsSystem ? .blue : .gray)
+                        Spacer()
+                        if drive.isWritable {
+                            Image(systemName: "pencil.circle.fill")
+                                .foregroundStyle(.green)
+                                .accessibilityLabel("Writable")
+                        }
+                    }
+                    .tag(Page.drive(drive.id))
                 }
             }
             Section {
@@ -146,6 +154,7 @@ struct ContentView: View {
                 if model.busy {
                     ProgressView().controlSize(.small)
                 } else if !model.pending.isEmpty {
+                    Button("Cancel") { model.changed = [] }
                     Button("Apply Changes…", action: apply).buttonStyle(.borderedProminent)
                 } else if !model.writable.isEmpty {
                     Button("Make All Read-Only…") { Task { await model.makeAllReadOnly() } }
@@ -155,7 +164,7 @@ struct ContentView: View {
             .padding(.vertical, 4)
             if !model.driver.isReady {
                 HStack {
-                    Label("Install the driver before you turn on writing.",
+                    Label("Install macFUSE before you turn on writing.",
                           systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                     Spacer()
@@ -168,12 +177,20 @@ struct ContentView: View {
     private var allDrives: some View {
         Section("Windows Drives") {
             if model.drives.isEmpty {
-                Text(model.busy ? "Looking for drives…" : "No NTFS drives found")
-                    .foregroundStyle(.secondary)
+                VStack(spacing: 6) {
+                    Image(systemName: "internaldrive").font(.largeTitle)
+                    Text(model.busy ? "Looking for drives…" : "No NTFS drives found")
+                    if !model.busy {
+                        Text("Connect a Windows drive, then click Refresh.").font(.callout)
+                    }
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 20)
             }
             ForEach(model.drives) { drive in
                 writeSwitch(drive, title: drive.name,
-                            subtitle: "\(sizeText(drive)), \(stateText(drive).lowercased())")
+                            subtitle: rowText(drive))
             }
         }
     }
@@ -191,7 +208,11 @@ struct ContentView: View {
             }
             Section("Details") {
                 LabeledContent("Status", value: stateText(drive))
-                LabeledContent("Size", value: sizeText(drive))
+                if let free = drive.free {
+                    SpaceBar(size: drive.size, free: free)
+                } else {
+                    LabeledContent("Size", value: sizeText(drive))
+                }
                 LabeledContent("Device", value: drive.id)
                 if let path = drive.mountPoint {
                     LabeledContent("Location") {
@@ -229,6 +250,13 @@ struct ContentView: View {
 
     private func sizeText(_ drive: Drive) -> String {
         ByteCountFormatter.string(fromByteCount: drive.size, countStyle: .file)
+    }
+
+    private func rowText(_ drive: Drive) -> String {
+        if model.changed.contains(drive.id) {
+            return drive.isWritable ? "Will become read-only" : "Will become writable"
+        }
+        return "\(sizeText(drive)), \(stateText(drive).lowercased())"
     }
 
     private func stateText(_ drive: Drive) -> String {

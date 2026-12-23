@@ -10,7 +10,7 @@ PLUTIL=/usr/bin/plutil
 PGREP=/usr/bin/pgrep
 VOLUMES=/Volumes
 LOG=/var/log/pancakeapfs.log
-DRIVER_DIRS="/usr/local/bin /opt/homebrew/bin"
+DRIVER_DIR="$(cd "$(dirname "$0")/../MacOS" 2>/dev/null && pwd)"
 
 [[ $# -ge 4 ]] || exit 64
 MODE=$1; OWNER=$2; GROUP=$3
@@ -19,9 +19,7 @@ shift 3
 [[ $OWNER =~ ^[0-9]+$ && $GROUP =~ ^[0-9]+$ ]] || exit 64
 
 DRIVER=
-for d in $DRIVER_DIRS; do
-  if [[ -x $d/ntfs-3g && -x $d/ntfs-3g.probe ]]; then DRIVER=$d; break; fi
-done
+if [[ -x $DRIVER_DIR/ntfs-3g && -x $DRIVER_DIR/ntfs-3g.probe ]]; then DRIVER=$DRIVER_DIR; fi
 
 info() { "$DISKUTIL" info -plist "/dev/$1" | "$PLUTIL" -extract "$2" raw -o - - 2>/dev/null; }
 mounted_line() { "$MOUNT" | grep "^/dev/$1 on "; }
