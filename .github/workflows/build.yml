@@ -6,11 +6,11 @@ jobs:
   build:
     runs-on: macos-15-intel
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: bash Tests/helper-test.sh
       - run: bash build.sh
       - run: ditto -c -k --keepParent build/PancakeApfs.app PancakeApfs.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: PancakeApfs
           path: PancakeApfs.zip
