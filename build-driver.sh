@@ -9,7 +9,8 @@ mkdir -p build/driver build/mac
 tar -xzf build/ntfs-3g-src.tar.gz -C build/mac
 OUT=$PWD/build/driver
 cd build/mac
-./configure --with-fuse=external --disable-crypto --disable-shared --enable-static --disable-plugins --disable-ldconfig
+# Ignore Homebrew's libintl, which users of the app do not have.
+ac_cv_header_libintl_h=no ./configure --with-fuse=external --disable-crypto --disable-shared --enable-static --disable-plugins --disable-ldconfig
 make -j"$(sysctl -n hw.ncpu)"
 cp src/ntfs-3g src/ntfs-3g.probe ntfsprogs/mkntfs "$OUT/"
 cp COPYING "$OUT/ntfs-3g-LICENSE.txt"
