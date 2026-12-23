@@ -1,0 +1,9 @@
+[package]
+name = "pancake-ntfs"
+version = "0.1.0"
+edition = "2021"
+description = "PancakeApfs's own NTFS engine (read-only for now)"
+publish = false
+
+[profile.release]
+overflow-checks = true

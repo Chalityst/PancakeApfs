@@ -1,0 +1,102 @@
+use pancake_ntfs::device::Device;
+use pancake_ntfs::volume::{File, Volume, ROOT};
+use pancake_ntfs::Error;
+use std::io::Write;
+use std::path::Path;
+use std::process::ExitCode;
+
+type Outcome = Result<(), Box<dyn std::error::Error>>;
+const USAGE: &str = "usage: pancake-ntfs info|ls|cat|extract IMAGE[@OFFSET] [PATH | OUTPUT_FOLDER]";
+const STEP: usize = 1 << 20;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &[String]) -> Outcome {
+    let (command, image) = match args {
+        [command, image, ..] => (command.as_str(), image.as_str()),
+        _ => return Err(USAGE.into()),
+    };
+    let extra = args.get(2).map(String::as_str);
+    let (path, offset) = match image.rsplit_once('@') {
+        Some((path, offset)) => (path, offset.parse()?),
+        None => (image, 0),
+    };
+    let volume = Volume::open(Device::open(path, offset)?)?;
+    match (command, extra) {
+        ("info", _) => {
+            let i = volume.info()?;
+            println!("label: {}\nversion: {}.{}\nsize: {}\ndirty: {}\nhibernated: {}",
+                i.label, i.version.0, i.version.1, i.size, i.dirty, i.hibernated);
+        }
+        ("ls", path) => {
+            for e in volume.list(&volume.find(path.unwrap_or(""))?)? {
+                println!("{}{}", e.name, if e.is_directory { "/" } else { "" });
+            }
+        }
+        ("cat", Some(path)) => copy(&volume, &volume.find(path)?, &mut std::io::stdout().lock())?,
+        ("extract", Some(out)) => {
+            std::fs::create_dir(out)?;
+            let failed = extract(&volume, &volume.file(ROOT)?, Path::new(out), 0)?;
+            if failed > 0 {
+                return Err(format!("{failed} items could not be read").into());
+            }
+        }
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
+
+fn copy(volume: &Volume, file: &File, out: &mut impl Write) -> Outcome {
+    let mut at = 0;
+    loop {
+        let data = volume.read_file(file, at, STEP)?;
+        if data.is_empty() {
+            return Ok(());
+        }
+        out.write_all(&data)?;
+        at += data.len() as u64;
+    }
+}
+
+fn extract(volume: &Volume, directory: &File, out: &Path, depth: usize) -> Result<usize, Box<dyn std::error::Error>> {
+    if depth > 200 {
+        return Err(Error::Corrupt("folders are nested too deeply").into());
+    }
+    let mut failed = 0;
+    for entry in volume.list(directory)? {
+        if entry.name == "System Volume Information" || entry.name == "$RECYCLE.BIN" {
+            continue;
+        }
+        let one = || -> Result<usize, Box<dyn std::error::Error>> {
+            // The name comes from the disk, so it must not lead outside `out`.
+            if entry.name == "." || entry.name == ".." || entry.name.contains(['/', '\\', ':', '\0']) {
+                return Err("unsafe name".into());
+            }
+            let target = out.join(&entry.name);
+            let file = volume.file(entry.reference)?;
+            if file.reparse_tag.is_some() {
+                return Err("links are not supported yet".into());
+            }
+            if file.is_directory {
+                std::fs::create_dir(&target)?;
+                return extract(volume, &file, &target, depth + 1);
+            }
+            copy(volume, &file, &mut std::fs::File::create_new(&target)?)?;
+            Ok(0)
+        };
+        failed += one().unwrap_or_else(|e| {
+            eprintln!("{}: {e}", out.join(&entry.name).display());
+            1
+        });
+    }
+    Ok(failed)
+}

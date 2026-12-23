@@ -1,0 +1,27 @@
+name: Driver
+on:
+  push:
+    paths: ['Driver/**', '.github/workflows/driver.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: driver-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq ntfs-3g attr
+      - run: cd Driver && cargo test --release && cargo build --release
+      - run: bash Driver/tests-real/linux.sh "$PWD/Driver/target/release/pancake-ntfs"
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: cd Driver; cargo build --release
+      - shell: pwsh
+        run: ./Driver/tests-real/windows.ps1 -Bin "$PWD/Driver/target/release/pancake-ntfs.exe"
