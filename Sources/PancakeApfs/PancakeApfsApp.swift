@@ -2,6 +2,10 @@ import SwiftUI
 
 @main
 struct PancakeApfsApp: App {
+    init() {
+        if CommandLine.arguments.contains("--list") { exit(DriveService.printDrives()) }
+    }
+
     var body: some Scene {
         Window("PancakeApfs", id: "main") {
             ContentView().frame(minWidth: 760, minHeight: 520)

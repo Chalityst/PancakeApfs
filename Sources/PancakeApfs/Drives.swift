@@ -40,6 +40,20 @@ func runCommand(_ path: String, _ arguments: [String]) throws -> CommandResult {
 }
 
 enum DriveService {
+    /// `PancakeApfs --list` prints the drives, for testing.
+    static func printDrives() -> Int32 {
+        do {
+            for drive in try listDrives() {
+                print(drive.id, drive.name, drive.size, drive.mountPoint ?? "-",
+                      drive.isWritable ? "writable" : "read-only", separator: "|")
+            }
+            return 0
+        } catch {
+            print("error: \(error.localizedDescription)")
+            return 1
+        }
+    }
+
     struct HelperError: LocalizedError {
         let message: String
         var errorDescription: String? { message }
@@ -58,15 +72,17 @@ enum DriveService {
         let mountText = String(decoding: try runCommand("/sbin/mount", []).output, as: UTF8.self)
         let mounts = parseMounts(mountText)
         let list = try plist(["list", "-plist"])
-        let ids = list["AllDisks"] as? [String] ?? []
+        // Asking about each partition is slow, so only ask about ones that can be NTFS.
+        // This also skips the hidden Windows Recovery partition.
+        let disks = list["AllDisksAndPartitions"] as? [[String: Any]] ?? []
+        let ids = disks
+            .flatMap { $0["Partitions"] as? [[String: Any]] ?? [] }
+            .filter { ["Microsoft Basic Data", "Windows_NTFS"].contains($0["Content"] as? String ?? "") }
+            .compactMap { $0["DeviceIdentifier"] as? String }
 
         return ids.compactMap { id -> Drive? in
             guard id.range(of: "^disk[0-9]+s[0-9]+$", options: .regularExpression) != nil,
                   let info = try? plist(["info", "-plist", id]) else { return nil }
-            // Skips the hidden Windows Recovery partition.
-            let content = info["Content"] as? String ?? ""
-            guard content == "Microsoft Basic Data" || content == "Windows_NTFS" else { return nil }
-
             let mount = mounts[id]
             let options = mount?.options.lowercased() ?? ""
             let viaFuse = options.contains("fuse")
