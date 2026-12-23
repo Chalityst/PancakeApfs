@@ -20,24 +20,21 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView {
-            sidebar.navigationSplitViewColumnWidth(min: 215, ideal: 215, max: 260)
+            sidebar
+                .frame(minWidth: 215)
+                .navigationSplitViewColumnWidth(215)
         } detail: {
             detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background(Color.pageFill.ignoresSafeArea())
                 .navigationTitle(title(page))
                 .toolbar {
-                    ToolbarItemGroup(placement: .navigation) {
-                        Button { position -= 1 } label: { Label("Back", systemImage: "chevron.left") }
-                            .disabled(position == 0)
-                        Button { position += 1 } label: { Label("Forward", systemImage: "chevron.right") }
-                            .disabled(position == history.count - 1)
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button { Task { await model.refresh() } } label: {
-                            Label("Refresh", systemImage: "arrow.clockwise")
-                        }
-                        .disabled(model.busy)
+                    ToolbarItem(placement: .navigation) {
+                        HistoryButtons(canGoBack: position > 0,
+                                       canGoForward: position < history.count - 1) { position += $0 }
                     }
                 }
+                .toolbarBackground(.hidden, for: .windowToolbar)
         }
         .task { await model.refresh() }
         .alert("Allow writing to a Windows system drive?", isPresented: $confirmSystem) {
@@ -58,50 +55,94 @@ struct ContentView: View {
     // MARK: Sidebar
 
     private var sidebar: some View {
-        List(selection: Binding<Page?>(get: { page }, set: { if let new = $0 { open(new) } })) {
-            if matches("Drives") {
-                HStack(spacing: 10) {
-                    AppBadge(size: 30)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Drives").fontWeight(.semibold)
-                        Text(model.summary).font(.caption).foregroundStyle(.secondary)
-                    }
+        VStack(spacing: 12) {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search", text: $search).textFieldStyle(.plain)
+                if !search.isEmpty {
+                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Clear search")
                 }
-                .padding(.vertical, 4)
-                .tag(Page.drives)
             }
-            Section {
-                ForEach(model.drives.filter { matches($0.name) }) { drive in
-                    HStack {
-                        SidebarRow(title: drive.name,
-                                   symbol: drive.isWindowsSystem ? "desktopcomputer" : "internaldrive.fill",
-                                   color: drive.isWindowsSystem ? .blue : .gray)
-                        Spacer()
-                        if drive.isWritable {
-                            Image(systemName: "pencil.circle.fill")
-                                .foregroundStyle(.green)
-                                .accessibilityLabel("Writable")
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background(Color.cardFill, in: Capsule())
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 13) {
+                    if matches("Drives") {
+                        sidebarButton(.drives) {
+                            HStack(spacing: 8) {
+                                AppBadge(size: 28)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Drives").fontWeight(.semibold)
+                                    Text(model.summary).font(.system(size: 10)).foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(height: 40)
                         }
                     }
-                    .tag(Page.drive(drive.id))
-                }
-            }
-            Section {
-                if matches("Driver") {
-                    SidebarRow(title: "Driver", symbol: "puzzlepiece.fill", color: .purple).tag(Page.driver)
-                }
-                if matches("Windows Setup") {
-                    SidebarRow(title: "Windows Setup", symbol: "power", color: .orange).tag(Page.windows)
-                }
-            }
-            Section {
-                if matches("Log") {
-                    SidebarRow(title: "Log", symbol: "terminal.fill", color: .black).tag(Page.log)
+                    let drives = model.drives.filter { matches($0.name) }
+                    if !drives.isEmpty {
+                        VStack(spacing: 0) { ForEach(drives, content: driveButton) }
+                    }
+                    if matches("Driver") || matches("Windows Setup") {
+                        VStack(spacing: 0) {
+                            if matches("Driver") {
+                                pageButton(.driver, symbol: "puzzlepiece.fill", color: .purple)
+                            }
+                            if matches("Windows Setup") {
+                                pageButton(.windows, symbol: "power", color: .orange)
+                            }
+                        }
+                    }
+                    if matches("Log") {
+                        pageButton(.log, symbol: "terminal.fill", color: Color(white: 0.2))
+                    }
                 }
             }
         }
-        .listStyle(.sidebar)
-        .searchable(text: $search, placement: .sidebar, prompt: "Search")
+        .padding(.horizontal, 10)
+        .padding(.top, 10)
+        .background(Color.sidebarFill.ignoresSafeArea())
+    }
+
+    private func driveButton(_ drive: Drive) -> some View {
+        sidebarButton(.drive(drive.id)) {
+            HStack {
+                SidebarRow(title: drive.name,
+                           symbol: drive.isWindowsSystem ? "desktopcomputer" : "internaldrive.fill",
+                           color: drive.isWindowsSystem ? .blue : .gray)
+                Spacer()
+                if drive.isWritable {
+                    Image(systemName: "pencil.circle.fill")
+                        .foregroundStyle(.green)
+                        .accessibilityLabel("Writable")
+                }
+            }
+            .frame(height: 32)
+        }
+    }
+
+    private func pageButton(_ target: Page, symbol: String, color: Color) -> some View {
+        sidebarButton(target) {
+            SidebarRow(title: title(target), symbol: symbol, color: color).frame(height: 32)
+        }
+    }
+
+    private func sidebarButton<Label: View>(_ target: Page, @ViewBuilder label: () -> Label) -> some View {
+        Button { open(target) } label: {
+            label()
+                .padding(.horizontal, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(page == target ? Color.cardFill : .clear,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(page == target ? .isSelected : [])
     }
 
     private func matches(_ text: String) -> Bool {
@@ -129,9 +170,9 @@ struct ContentView: View {
     @ViewBuilder private var detail: some View {
         switch page {
         case .drives:
-            Form { statusCard; allDrives }.formStyle(.grouped)
+            PageBody { statusCard; allDrives }
         case .drive(let id):
-            Form { statusCard; driveDetails(id) }.formStyle(.grouped)
+            PageBody { statusCard; driveDetails(id) }
         case .driver:
             DriverPage(status: model.driver)
         case .windows:
@@ -142,40 +183,48 @@ struct ContentView: View {
     }
 
     private var statusCard: some View {
-        Section {
-            HStack(spacing: 12) {
-                AppBadge(size: 36)
+        Card {
+            HStack(spacing: 10) {
+                AppBadge(size: 32)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("PancakeApfs").fontWeight(.semibold)
                     Text(model.pending.isEmpty ? model.summary : "\(model.pending.count) not applied yet")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if model.busy {
                     ProgressView().controlSize(.small)
-                } else if !model.pending.isEmpty {
-                    Button("Cancel") { model.changed = [] }
-                    Button("Apply Changes…", action: apply).buttonStyle(.borderedProminent)
-                } else if !model.writable.isEmpty {
-                    Button("Make All Read-Only…") { Task { await model.makeAllReadOnly() } }
-                        .buttonStyle(.bordered).tint(.red)
+                } else {
+                    Button { Task { await model.refresh() } } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.pill)
+                        .keyboardShortcut("r", modifiers: .command)
+                        .help("Refresh")
+                        .accessibilityLabel("Refresh")
+                    if !model.pending.isEmpty {
+                        Button("Cancel") { model.changed = [] }.buttonStyle(.pill)
+                        Button("Apply Changes…", action: apply).buttonStyle(.pill(.tinted))
+                    } else if !model.writable.isEmpty {
+                        Button("Make All Read-Only…") { Task { await model.makeAllReadOnly() } }
+                            .buttonStyle(.pill(.destructive))
+                    }
                 }
             }
-            .padding(.vertical, 4)
+            .frame(height: 56)
             if !model.driver.isReady {
+                Hairline()
                 HStack {
-                    Label("Install macFUSE before you turn on writing.",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                    CardText(model.driver.hasNTFS3G ? "Install macFUSE before you turn on writing."
+                             : "The NTFS driver is missing from the app.", isWarning: true)
                     Spacer()
-                    Button("Set Up") { open(.driver) }
+                    Button("Set Up") { open(.driver) }.buttonStyle(.pill)
                 }
             }
         }
     }
 
-    private var allDrives: some View {
-        Section("Windows Drives") {
+    @ViewBuilder private var allDrives: some View {
+        CardHeading("Windows Drives")
+        Card {
             if model.drives.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: "internaldrive").font(.largeTitle)
@@ -186,58 +235,59 @@ struct ContentView: View {
                 }
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 20)
+                .padding(.vertical, 28)
             }
             ForEach(model.drives) { drive in
-                writeSwitch(drive, title: drive.name,
-                            subtitle: rowText(drive))
+                if drive.id != model.drives.first?.id { Hairline() }
+                writeSwitch(drive, title: drive.name, subtitle: rowText(drive))
             }
         }
     }
 
     @ViewBuilder private func driveDetails(_ id: String) -> some View {
         if let drive = model.drives.first(where: { $0.id == id }) {
-            Section("Access") {
+            CardHeading("Access")
+            Card {
                 writeSwitch(drive, title: "Allow writing",
                             subtitle: "Lasts until you restart or turn it off.")
                 if drive.isWindowsSystem {
-                    Label("Windows is installed here. Changing system files can stop it from starting.",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                    Hairline()
+                    CardText("Windows is installed here. Changing system files can stop it from starting.",
+                             isWarning: true)
                 }
             }
-            Section("Details") {
-                LabeledContent("Status", value: stateText(drive))
+            CardHeading("Details")
+            Card {
+                CardRow("Status", value: stateText(drive))
+                Hairline()
                 if let free = drive.free {
-                    SpaceBar(size: drive.size, free: free)
+                    SpaceBar(size: drive.size, free: free).padding(.vertical, 10)
                 } else {
-                    LabeledContent("Size", value: sizeText(drive))
+                    CardRow("Size", value: sizeText(drive))
                 }
-                LabeledContent("Device", value: drive.id)
+                Hairline()
+                CardRow("Device", value: drive.id)
                 if let path = drive.mountPoint {
-                    LabeledContent("Location") {
-                        HStack {
-                            Text(path)
-                            Button("Open") { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
-                        }
+                    Hairline()
+                    CardRow(title: "Location", subtitle: path) {
+                        Button("Open") { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+                            .buttonStyle(.pill)
                     }
                 }
             }
         } else {
-            Section { Text("This drive is no longer connected.").foregroundStyle(.secondary) }
+            Card { CardText("This drive is no longer connected.") }
         }
     }
 
     private func writeSwitch(_ drive: Drive, title: String, subtitle: String) -> some View {
-        Toggle(isOn: Binding(get: { model.wantsWritable(drive) },
-                             set: { model.setWanted($0, for: drive) })) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(subtitle).font(.callout).foregroundStyle(.secondary)
-            }
+        CardRow(title: title, subtitle: subtitle) {
+            Toggle(title, isOn: Binding(get: { model.wantsWritable(drive) },
+                                        set: { model.setWanted($0, for: drive) }))
+                .labelsHidden()
+                .cardSwitch()
+                .disabled(model.busy || (!model.driver.isReady && !drive.isWritable))
         }
-        .toggleStyle(.switch)
-        .disabled(model.busy || (!model.driver.isReady && !drive.isWritable))
     }
 
     private func apply() {

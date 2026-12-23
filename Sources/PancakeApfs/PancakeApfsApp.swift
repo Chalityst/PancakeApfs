@@ -8,9 +8,9 @@ struct PancakeApfsApp: App {
 
     var body: some Scene {
         Window("PancakeApfs", id: "main") {
-            ContentView().frame(minWidth: 760, minHeight: 520)
+            ContentView().frame(minWidth: 700, minHeight: 520)
         }
-        .defaultSize(width: 820, height: 720)
+        .defaultSize(width: 783, height: 728)
     }
 }
 
