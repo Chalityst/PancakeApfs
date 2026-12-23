@@ -3,24 +3,34 @@ use crate::record::*;
 use crate::{bytes, lznt1, u16_at, u32_at, u64_at, u8_at, utf16_at, Error, Result};
 
 pub const ROOT: u64 = 5;
-const MFT_REF_MASK: u64 = (1 << 48) - 1;
+pub(crate) const MFT_REF_MASK: u64 = (1 << 48) - 1;
 const COMPRESSED: u16 = 0x0001;
 const ENCRYPTED: u16 = 0x4000;
 const FIRST_USER_RECORD: u64 = 16;
+/// The cluster bitmap's record.
+const VOLUME_BITMAP: u64 = 6;
+/// Set in the tag of links, whose contents are somewhere else.
+const LINK_TAG: u32 = 0x2000_0000;
 /// Files that Windows stores in its CompactOS format look like holes.
 const WOF_TAG: u32 = 0x8000_0017;
 
 pub struct Volume {
-    device: Device,
-    cluster: u64,
-    clusters: u64,
-    record_size: usize,
-    mft: Attribute,
+    pub(crate) device: Device,
+    /// Tells volumes apart.
+    pub serial: u64,
+    pub(crate) cluster: u64,
+    pub(crate) clusters: u64,
+    pub(crate) record_size: usize,
+    pub(crate) mft: Attribute,
 }
 
 pub struct File {
     pub is_directory: bool,
     pub reparse_tag: Option<u32>,
+    /// Windows times: 100 ns steps since 1601.
+    pub modified: u64,
+    pub changed: u64,
+    pub accessed: u64,
     attributes: Vec<Attribute>,
 }
 
@@ -77,6 +87,7 @@ impl Volume {
             .ok_or(Error::Corrupt("the MFT has no data"))?;
         let mut volume = Volume {
             device,
+            serial: u64_at(&boot, 72)?,
             cluster,
             clusters: u64_at(&boot, 40)? / per_cluster,
             record_size: record_size as usize,
@@ -155,7 +166,13 @@ impl Volume {
                 }
             }
         }
-        let mut file = File { is_directory, reparse_tag: None, attributes };
+        let mut file = File { is_directory, reparse_tag: None, modified: 0, changed: 0, accessed: 0, attributes };
+        if let Some(times) = file.attribute(STANDARD_INFORMATION, "") {
+            let times = self.read(times, 0, 32)?;
+            file.modified = u64_at(&times, 8)?;
+            file.changed = u64_at(&times, 16)?;
+            file.accessed = u64_at(&times, 24)?;
+        }
         if let Some(reparse) = file.attribute(REPARSE_POINT, "") {
             file.reparse_tag = Some(u32_at(&self.read(reparse, 0, 4)?, 0)?);
         }
@@ -169,10 +186,42 @@ impl Volume {
         if file.reparse_tag == Some(WOF_TAG) {
             return Err(Error::Unsupported("files compressed with CompactOS"));
         }
+        if file.reparse_tag.is_some() {
+            return Err(Error::Unsupported("links and other special files"));
+        }
         match file.attribute(DATA, "") {
             Some(data) => self.read(data, at, len),
             None => Ok(Vec::new()),
         }
+    }
+
+    /// The folder that holds this one. The root folder holds itself.
+    pub fn parent(&self, directory: &File) -> Result<u64> {
+        let name = directory.attribute(FILE_NAME, "").ok_or(Error::Corrupt("folder has no name"))?;
+        u64_at(&self.read(name, 0, 8)?, 0)
+    }
+
+    pub fn size(&self) -> u64 {
+        self.clusters.saturating_mul(self.cluster)
+    }
+
+    /// Free space in bytes. Reads the whole cluster bitmap.
+    pub fn free(&self) -> Result<u64> {
+        let file = self.file(VOLUME_BITMAP)?;
+        if file.size() < self.clusters.div_ceil(8) {
+            return Err(Error::Corrupt("cluster bitmap is too short"));
+        }
+        let (mut at, mut free, mut left) = (0u64, 0u64, self.clusters);
+        while left > 0 {
+            let data = self.read_file(&file, at, left.div_ceil(8).min(1 << 20) as usize)?;
+            for byte in &data {
+                let bits = left.min(8) as u32;
+                free += ((!*byte) & (0xffu16 >> (8 - bits)) as u8).count_ones() as u64;
+                left -= bits as u64;
+            }
+            at += data.len() as u64;
+        }
+        Ok(free.saturating_mul(self.cluster))
     }
 
     fn read_all(&self, a: &Attribute, limit: u64) -> Result<Vec<u8>> {
@@ -183,7 +232,7 @@ impl Volume {
     }
 
     /// Reads up to `len` bytes. The result is shorter only at the end of the data.
-    fn read(&self, a: &Attribute, at: u64, len: usize) -> Result<Vec<u8>> {
+    pub(crate) fn read(&self, a: &Attribute, at: u64, len: usize) -> Result<Vec<u8>> {
         let len = (len as u64).min(a.size().saturating_sub(at)) as usize;
         if len == 0 {
             return Ok(Vec::new());
@@ -268,6 +317,9 @@ impl Volume {
         if !directory.is_directory {
             return Err(Error::Unsupported("listing something that is not a folder"));
         }
+        if directory.reparse_tag.map_or(false, |tag| tag & LINK_TAG != 0) {
+            return Err(Error::Unsupported("links to other folders"));
+        }
         let root = directory
             .attribute(INDEX_ROOT, "$I30")
             .ok_or(Error::Corrupt("folder has no index"))?;
@@ -299,17 +351,21 @@ impl Volume {
 
     /// Finds a path such as "Users/me/file.txt". An exact match wins over a match that ignores case.
     pub fn find(&self, path: &str) -> Result<File> {
-        let mut file = self.file(ROOT)?;
+        self.file(self.find_reference(path)?)
+    }
+
+    pub fn find_reference(&self, path: &str) -> Result<u64> {
+        let mut reference = ROOT;
         for part in path.split('/').filter(|p| !p.is_empty()) {
-            let entries = self.list(&file)?;
+            let entries = self.list(&self.file(reference)?)?;
             let entry = entries
                 .iter()
                 .find(|e| e.name == part)
                 .or_else(|| entries.iter().find(|e| e.name.to_uppercase() == part.to_uppercase()))
                 .ok_or(Error::NotFound)?;
-            file = self.file(entry.reference)?;
+            reference = entry.reference;
         }
-        Ok(file)
+        Ok(reference)
     }
 
     pub fn info(&self) -> Result<Info> {
@@ -335,13 +391,13 @@ impl Volume {
             version: (u8_at(&details, 8)?, u8_at(&details, 9)?),
             dirty: u16_at(&details, 10)? & 1 != 0,
             hibernated,
-            size: self.clusters.saturating_mul(self.cluster),
+            size: self.size(),
         })
     }
 }
 
 impl File {
-    fn attribute(&self, kind: u32, name: &str) -> Option<&Attribute> {
+    pub(crate) fn attribute(&self, kind: u32, name: &str) -> Option<&Attribute> {
         self.attributes.iter().find(|a| a.kind == kind && a.name == name)
     }
     pub fn size(&self) -> u64 {

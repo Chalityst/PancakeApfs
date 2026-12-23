@@ -1,4 +1,4 @@
-use crate::Result;
+use crate::{Error, Result};
 use std::fs::File;
 use std::io;
 
@@ -14,6 +14,35 @@ impl Device {
     /// Opens a disk or image read-only. `offset` is where the volume starts.
     pub fn open(path: &str, offset: u64) -> Result<Device> {
         Ok(Device { file: File::open(path)?, offset })
+    }
+
+    /// Opens an image for writing. Real disks are refused until writing has been proven on images.
+    pub fn open_image_for_writing(path: &str, offset: u64) -> Result<Device> {
+        if !std::fs::metadata(path)?.is_file() {
+            return Err(Error::Refused("only image files can be written to"));
+        }
+        let file = File::options().read(true).write(true).open(path)?;
+        file.try_lock().map_err(|_| Error::Refused("the image is in use"))?;
+        Ok(Device { file, offset })
+    }
+
+    pub(crate) fn write(&self, at: u64, data: &[u8]) -> Result<()> {
+        let start = self.offset.checked_add(at).ok_or(Error::Corrupt("offset too large"))?;
+        let mut done = 0;
+        while done < data.len() {
+            match write_at(&self.file, &data[done..], start + done as u64) {
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
+                Ok(n) => done += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits until everything written so far is on the disk.
+    pub(crate) fn sync(&self) -> Result<()> {
+        Ok(self.file.sync_all()?)
     }
 
     pub fn read(&self, at: u64, len: usize) -> Result<Vec<u8>> {
@@ -39,6 +68,14 @@ impl Device {
     }
 }
 
+#[cfg(unix)]
+fn write_at(file: &File, data: &[u8], at: u64) -> io::Result<usize> {
+    std::os::unix::fs::FileExt::write_at(file, data, at)
+}
+#[cfg(windows)]
+fn write_at(file: &File, data: &[u8], at: u64) -> io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_write(file, data, at)
+}
 #[cfg(unix)]
 fn read_at(file: &File, buffer: &mut [u8], at: u64) -> io::Result<usize> {
     std::os::unix::fs::FileExt::read_at(file, buffer, at)

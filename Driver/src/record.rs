@@ -1,6 +1,8 @@
 use crate::{bytes, u16_at, u32_at, u64_at, u8_at, utf16_at, Error, Result};
 
+pub const STANDARD_INFORMATION: u32 = 0x10;
 pub const ATTRIBUTE_LIST: u32 = 0x20;
+pub const FILE_NAME: u32 = 0x30;
 pub const VOLUME_NAME: u32 = 0x60;
 pub const VOLUME_INFORMATION: u32 = 0x70;
 pub const DATA: u32 = 0x80;
@@ -136,6 +138,46 @@ fn signed(b: &[u8]) -> i64 {
     let mut full = [if b[b.len() - 1] & 0x80 != 0 { 0xff } else { 0 }; 8];
     full[..b.len()].copy_from_slice(b);
     i64::from_le_bytes(full)
+}
+
+/// Puts the per-sector markers back, with a new number so that a half-finished write is noticed.
+pub fn protect(raw: &mut [u8]) -> Result<()> {
+    let table = u16_at(raw, 4)? as usize;
+    let count = u16_at(raw, 6)? as usize;
+    if raw.len() % STRIDE != 0 || count != raw.len() / STRIDE + 1 || table + count * 2 > STRIDE - 2 {
+        return Err(Error::Corrupt("bad update sequence"));
+    }
+    let next = match u16_at(raw, table)?.wrapping_add(1) {
+        0 | u16::MAX => 1,
+        n => n,
+    };
+    raw[table..table + 2].copy_from_slice(&next.to_le_bytes());
+    for i in 1..count {
+        let end = i * STRIDE - 2;
+        raw.copy_within(end..end + 2, table + i * 2);
+        raw[end..end + 2].copy_from_slice(&next.to_le_bytes());
+    }
+    Ok(())
+}
+
+/// Where the first part of an unnamed attribute is in a record: its start and length.
+pub fn locate(raw: &[u8], kind: u32) -> Result<Option<(usize, usize)>> {
+    let mut pos = u16_at(raw, 20)? as usize;
+    loop {
+        let found = u32_at(raw, pos)?;
+        if found == u32::MAX {
+            return Ok(None);
+        }
+        let length = u32_at(raw, pos + 4)? as usize;
+        if length < 24 {
+            return Err(Error::Corrupt("bad attribute length"));
+        }
+        let first = u8_at(raw, pos + 8)? == 0 || u64_at(raw, pos + 16)? == 0;
+        if found == kind && u8_at(raw, pos + 9)? == 0 && first {
+            return Ok(Some((pos, length)));
+        }
+        pos += length;
+    }
 }
 
 /// Checks and undoes the per-sector markers that reveal half-written records.

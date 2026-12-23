@@ -9,6 +9,16 @@ concurrency:
   group: driver-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  macos:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: cd Driver && cargo test --release && cargo build --release
+      - run: python3 Driver/tests-real/make-image.py "$RUNNER_TEMP/test.img" "$RUNNER_TEMP/test.sums"
+      - run: bash Driver/tests-real/macos.sh Driver/target/release/pancake-ntfs "$RUNNER_TEMP/test.img" "$RUNNER_TEMP/test.sums"
+        env:
+          MTIME: 1600000000
   linux:
     runs-on: ubuntu-latest
     timeout-minutes: 15

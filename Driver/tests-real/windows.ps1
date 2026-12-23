@@ -44,3 +44,28 @@ if ($want.Count -lt 3009) { throw "only $($want.Count) test files" }
 $diff = Compare-Object $want $got
 if ($diff) { $diff | Select-Object -First 20 | Out-Host; throw 'files differ' }
 "ok   $($want.Count) files from a Windows volume are identical"
+
+# Change files, then let Windows check the volume and read them back.
+function Set-Part([string]$name, [int]$at, [byte[]]$data) {
+    [IO.File]::WriteAllBytes("$t\part", $data)
+    cmd /c "`"$Bin`" write `"$vhd@$offset`" $name $at < `"$t\part`""
+    if ($LASTEXITCODE) { throw "writing to $name failed" }
+    $copy = "$t\out\$name"
+    $all = [IO.File]::ReadAllBytes($copy); $data.CopyTo($all, $at); [IO.File]::WriteAllBytes($copy, $all)
+}
+Set-Part 'small.txt' 1 ([byte[]](77, 65))
+Set-Part 'large.bin' 5000001 (New-Bytes 300000)
+Set-Part 'pieces1' 4000 (New-Bytes 1000000)
+# The other name of the same file.
+Copy-Item "$t\out\small.txt" "$t\out\a\b\link.txt" -Force
+$want = Get-Hashes "$t\out"
+Invoke-DiskPart "select vdisk file=`"$vhd`"", "attach vdisk"
+Start-Sleep 3
+if (-not (Test-Path "$p\")) { Invoke-DiskPart "select vdisk file=`"$vhd`"", "select partition 1", "assign letter=P" }
+if ((fsutil dirty query $p) -notmatch 'NOT Dirty') { throw 'Windows says the volume is dirty' }
+chkdsk $p | Out-Host
+if ($LASTEXITCODE) { throw "chkdsk found problems ($LASTEXITCODE)" }
+$diff = Compare-Object $want (Get-Hashes "$p\")
+if ($diff) { $diff | Select-Object -First 20 | Out-Host; throw 'files differ after writing' }
+Invoke-DiskPart "select vdisk file=`"$vhd`"", "detach vdisk"
+"ok   chkdsk accepts the changed volume and every file is right"

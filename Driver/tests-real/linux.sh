@@ -34,6 +34,21 @@ diff -r "$M" "$T/out"
 [[ $sum == "$(sha256sum "$T/disk.img")" ]]
 echo "ok   all files identical, image unchanged"
 
+# Change files, then let ntfs-3g read them back.
+sudo umount "$M"; cp "$T/disk.img" "$T/changed.img"
+change() {
+  head -c "$3" /dev/urandom >"$T/part"
+  "$BIN" write "$T/changed.img" "$1" "$2" <"$T/part"
+  dd if="$T/part" of="$T/out/$1" bs=1M seek="$2" oflag=seek_bytes conv=notrunc status=none
+}
+change small.txt 2 3; change large.bin 5000001 300000; change pieces1 4000 1000000
+cp "$T/out/small.txt" "$T/out/a/hardlink.txt"
+if echo x | "$BIN" write "$T/changed.img" packed/random.bin 0 2>/dev/null; then echo "FAIL wrote to a compressed file"; exit 1; fi
+ntfsfix -n "$T/changed.img"
+sudo ntfs-3g -o ro "$T/changed.img" "$M"
+diff -r "$M" "$T/out"
+echo "ok   ntfs-3g agrees with every change"
+
 # Damage random metadata. Errors are fine; crashes and hangs are not.
 for seed in $(seq 40); do
   python3 - "$T/disk.img" "$T/bad.img" "$seed" <<'P'

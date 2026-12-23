@@ -1,10 +1,12 @@
-//! A read-only NTFS engine. Everything on disk is treated as untrusted:
+//! An NTFS engine. It reads volumes, and can change files in test images. Everything on disk is treated as untrusted:
 //! damaged structures give an error, never a panic or made-up data.
 
 pub mod device;
 pub mod lznt1;
+pub mod nfs;
 pub mod record;
 pub mod volume;
+pub mod write;
 
 use std::fmt;
 
@@ -15,6 +17,8 @@ pub enum Error {
     Corrupt(&'static str),
     Unsupported(&'static str),
     NotFound,
+    /// Writing would not be safe.
+    Refused(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -24,6 +28,7 @@ impl fmt::Display for Error {
             Error::NotNtfs => write!(f, "not an NTFS volume"),
             Error::Corrupt(what) => write!(f, "damaged file system: {what}"),
             Error::Unsupported(what) => write!(f, "not supported: {what}"),
+            Error::Refused(why) => write!(f, "refused to write: {why}"),
             Error::NotFound => write!(f, "no such file or folder"),
         }
     }

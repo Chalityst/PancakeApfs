@@ -1,12 +1,14 @@
 use pancake_ntfs::device::Device;
+use pancake_ntfs::nfs;
 use pancake_ntfs::volume::{File, Volume, ROOT};
+use pancake_ntfs::write::Writer;
 use pancake_ntfs::Error;
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
-const USAGE: &str = "usage: pancake-ntfs info|ls|cat|extract IMAGE[@OFFSET] [PATH | OUTPUT_FOLDER]";
+const USAGE: &str = "usage: pancake-ntfs info|ls|cat|extract|serve IMAGE[@OFFSET] [PATH | OUTPUT_FOLDER | UID:GID]\n       pancake-ntfs write IMAGE[@OFFSET] PATH POSITION < DATA";
 const STEP: usize = 1 << 20;
 
 fn main() -> ExitCode {
@@ -26,11 +28,11 @@ fn run(args: &[String]) -> Outcome {
         _ => return Err(USAGE.into()),
     };
     let extra = args.get(2).map(String::as_str);
-    let (path, offset) = match image.rsplit_once('@') {
+    let (image_path, offset) = match image.rsplit_once('@') {
         Some((path, offset)) => (path, offset.parse()?),
         None => (image, 0),
     };
-    let volume = Volume::open(Device::open(path, offset)?)?;
+    let volume = Volume::open(Device::open(image_path, offset)?)?;
     match (command, extra) {
         ("info", _) => {
             let i = volume.info()?;
@@ -49,6 +51,24 @@ fn run(args: &[String]) -> Outcome {
             if failed > 0 {
                 return Err(format!("{failed} items could not be read").into());
             }
+        }
+        ("serve", owner) => {
+            let (uid, gid) = owner.unwrap_or("0:0").split_once(':').ok_or(USAGE)?;
+            let server = nfs::Server::new(volume, uid.parse()?, gid.parse()?)?;
+            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+            println!("port {}", listener.local_addr()?.port());
+            std::io::stdout().flush()?;
+            server.run(listener)?;
+        }
+        ("write", Some(path)) => {
+            drop(volume);
+            let at = args.get(3).ok_or(USAGE)?.parse()?;
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut data)?;
+            let mut writer = Writer::open(Device::open_image_for_writing(image_path, offset)?)?;
+            let reference = writer.volume().find_reference(path)?;
+            writer.write(reference, at, &data)?;
+            writer.finish()?;
         }
         _ => return Err(USAGE.into()),
     }

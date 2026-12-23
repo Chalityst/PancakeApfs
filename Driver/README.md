@@ -4,20 +4,22 @@ PancakeApfs's own NTFS engine, written from scratch in Rust. The app does not us
 
 ## Plan
 
-1. **Read** files and folders. Written; being tested.
-2. **Connect to macOS** through its built-in NFS client, read-only. No kernel extension, macFUSE or Apple developer account.
-3. **Write**, on test images only, until Windows `chkdsk` finds no errors after every test.
+1. **Read** files and folders. Done.
+2. **Connect to macOS** through its built-in NFS client, read-only. Works on test images; not in the app yet. No kernel extension, macFUSE or Apple developer account.
+3. **Write**, on test images only. Changing data inside existing files works; making files larger, creating and deleting are next. Not finished until Windows `chkdsk` finds no errors after every test.
 4. **Replace** ntfs-3g and macFUSE in the app.
 
 ## Rules
 
 - Never write to a volume that is hibernated or was not closed cleanly.
+- Mark the volume for checking before the first change. Remove the mark only when everything is on the disk.
+- Refuse to write to real disks. Only image files are allowed for now.
 - Give an error for anything not understood. Never return guessed data.
 - A damaged volume must not crash the engine.
 
 ## Not supported yet
 
-Writing, encrypted files, CompactOS files, links and junctions.
+Most writing, encrypted files, CompactOS files, links and junctions.
 
 ## Try it
 
@@ -25,5 +27,16 @@ Writing, encrypted files, CompactOS files, links and junctions.
     target/release/pancake-ntfs info disk.img
     target/release/pancake-ntfs ls disk.img Folder
     target/release/pancake-ntfs cat disk.img Folder/file.txt
+
+To open an image in Finder, start the server and leave it running. It prints a port number:
+
+    target/release/pancake-ntfs serve disk.img $(id -u):$(id -g)
+
+Then, in another terminal, with that number as `PORT`:
+
+    mkdir -p ~/pancake
+    mount -t nfs -o ro,vers=3,tcp,port=PORT,mountport=PORT,soft,locallocks,noresvport localhost:/ ~/pancake
+
+Run `umount ~/pancake` before you stop the server.
 
 Add `@OFFSET` to the image name if the volume starts partway through it, in bytes.
