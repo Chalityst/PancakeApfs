@@ -112,11 +112,24 @@ if ($Mode -eq 'power') {
 
 if ($Mode -eq 'large') {
     New-Disk "$t\large.vhd" 1000000 'expandable'
-    fsutil file createnew "$p\filler" 750000000000 | Out-Null
-    if ($LASTEXITCODE) { throw 'could not fill the start of the volume' }
     Add-Folders
+    # Fill the volume, without writing anything, and then free only space that is far into it.
+    New-Item -ItemType Directory "$p\filler" | Out-Null
+    foreach ($size in 700e9, 50e9, 10e9, 1e9, 100e6, 10e6) {
+        for ($i = 0; $i -lt 40; $i++) {
+            fsutil file createnew "$p\filler\$size-$i" ([long]$size) | Out-Null
+            if ($LASTEXITCODE) { break }
+        }
+    }
+    $global:LASTEXITCODE = 0
+    $far = Get-ChildItem "$p\filler" | Where-Object Length -EQ 10000000000 | Where-Object {
+        $all = [regex]::Matches((fsutil file queryextents $_.FullName | Out-String), 'LCN:\s*0x([0-9a-f]+)')
+        $all.Count -and -not ($all | Where-Object { [Convert]::ToInt64($_.Groups[1].Value, 16) * 4096 -lt 700000000000 })
+    } | Select-Object -First 1
+    if (-not $far) { throw 'no filler is far into the volume' }
+    Remove-Item $far.FullName
     $offset = (Get-Partition -DriveLetter P).Offset
-    $want = @{}; Get-ChildItem $p\ -Directory | ForEach-Object { $d = $_.Name; (Get-Sums "$p\$d").GetEnumerator() | ForEach-Object { $want["$d/$($_.Key)"] = $_.Value } }
+    $want = @{}; 'many', 'quiet' | ForEach-Object { $d = $_; (Get-Sums "$p\$d").GetEnumerator() | ForEach-Object { $want["$d/$($_.Key)"] = $_.Value } }
     Dismount-Disk "$t\large.vhd"
     New-Raw "$t\large.vhd" "$t\raw"
     & $Bin info "$t\raw@$offset"
