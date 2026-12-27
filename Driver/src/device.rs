@@ -57,6 +57,23 @@ impl Device {
         Ok(self.file.sync_all()?)
     }
 
+    /// Makes sure that everything written so far reaches the disk before anything written later.
+    pub(crate) fn order(&self) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            extern "C" {
+                fn fcntl(file: i32, command: i32, ...) -> i32;
+            }
+            const F_BARRIERFSYNC: i32 = 85;
+            // Safe: the file is open, and this command takes no pointer.
+            if unsafe { fcntl(self.file.as_raw_fd(), F_BARRIERFSYNC, 0) } != -1 {
+                return Ok(());
+            }
+        }
+        self.sync()
+    }
+
     pub fn read(&self, at: u64, len: usize) -> Result<Vec<u8>> {
         let overflow = || io::Error::new(io::ErrorKind::InvalidInput, "offset too large");
         let start = self.offset.checked_add(at).ok_or_else(overflow)?;

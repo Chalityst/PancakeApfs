@@ -53,9 +53,31 @@ change empty 0 3; change empty 3 70000; change small.txt 6 400; change small.txt
 change large.bin 20000000 3000000; change "many/file with a long name 1234.txt" 2 20000
 cp "$T/out/small.txt" "$T/out/a/hardlink.txt"
 if echo x | "$BIN" write "$T/changed.img" packed/random.bin 0 2>/dev/null; then echo "FAIL wrote to a compressed file"; exit 1; fi
+
+# Create, delete and resize: files and folders, enough to make the file table and an index larger.
+O=$T/out; commands=$T/commands; : >"$commands"
+mkdir "$O/new" "$O/new/inner 日本"; echo "folder new" >>"$commands"; echo "folder new/inner 日本" >>"$commands"
+for i in $(seq 1500); do echo "create new/$i a new file with a long name" >>"$commands"; : >"$O/new/$i a new file with a long name"; done
+for i in $(seq 1 3 1500); do echo "delete new/$i a new file with a long name" >>"$commands"; rm "$O/new/$i a new file with a long name"; done
+for i in $(seq 0 2 2998); do echo "delete many/file with a long name $i.txt" >>"$commands"; rm "$O/many/file with a long name $i.txt"; done
+for f in pieces2 sparse packed/numbers.txt a/hardlink.txt; do echo "delete $f" >>"$commands"; rm "$O/$f"; done
+for r in "100 pieces1" "0 large.bin" "50000 small.txt" "7 new/2 a new file with a long name"; do
+  echo "resize $r" >>"$commands"; truncate -s "${r%% *}" "$O/${r#* }"
+done
+move() { echo "rename $1|$2" >>"$commands"; mv -T "$O/$1" "$O/$2"; }
+move "new/5 a new file with a long name" "new/6 a new file with a long name" # replaces it
+move "new/8 a new file with a long name" "new/8 A NEW FILE"; move small.txt "new/inner 日本/small.txt"; move new/inner\ 日本 "a/moved 日本"
+"$BIN" edit "$T/changed.img" <"$commands"
+change "new/3 a new file with a long name" 0 100000
+echo "create a/moved 日本/x" | "$BIN" edit "$T/changed.img"; : >"$O/a/moved 日本/x"
+change "a/moved 日本/x" 0 100000
+python3 "$(dirname "$0")/check-image.py" "$T/changed.img"
+echo "ok   $(wc -l <"$commands") creates, deletes, moves and resizes"
 ntfsfix -n "$T/changed.img"
 sudo ntfs-3g -o ro "$T/changed.img" "$M"
 diff -r "$M" "$T/out"
+sudo umount "$M"; sudo ntfs-3g "$T/changed.img" "$M" # and can go on from there
+sudo touch "$M/new/made by ntfs-3g"; sudo rm "$M/new/500 a new file with a long name"
 echo "ok   ntfs-3g agrees with every change"
 
 # Damage random metadata. Errors are fine; crashes and hangs are not.

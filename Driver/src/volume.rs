@@ -130,7 +130,11 @@ impl Volume {
 
     /// A name in the form that Windows compares: names are the same if these are equal.
     pub fn fold(&self, name: &str) -> Vec<u16> {
-        name.encode_utf16().map(|unit| self.uppercase[unit as usize]).collect()
+        self.fold_units(&name.encode_utf16().collect::<Vec<_>>())
+    }
+
+    pub(crate) fn fold_units(&self, name: &[u16]) -> Vec<u16> {
+        name.iter().map(|unit| self.uppercase[*unit as usize]).collect()
     }
 
     fn record(&self, number: u64) -> Result<Record> {

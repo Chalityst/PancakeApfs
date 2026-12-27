@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
-const USAGE: &str = "usage: pancake-ntfs info|ls|cat|extract|serve IMAGE[@OFFSET] [PATH | OUTPUT_FOLDER | UID:GID]\n       pancake-ntfs write IMAGE[@OFFSET] PATH POSITION < DATA";
+const USAGE: &str = "usage: pancake-ntfs info|ls|cat|extract|serve IMAGE[@OFFSET] [PATH | OUTPUT_FOLDER | UID:GID [write]]\n       pancake-ntfs write IMAGE[@OFFSET] PATH POSITION < DATA\n       pancake-ntfs edit IMAGE[@OFFSET] < COMMANDS   (lines: create PATH | folder PATH | delete PATH | rename OLD|NEW | resize SIZE PATH)";
 const STEP: usize = 1 << 20;
 
 fn main() -> ExitCode {
@@ -54,7 +54,13 @@ fn run(args: &[String]) -> Outcome {
         }
         ("serve", owner) => {
             let (uid, gid) = owner.unwrap_or("0:0").split_once(':').ok_or(USAGE)?;
-            let server = nfs::Server::new(volume, uid.parse()?, gid.parse()?)?;
+            let server = if args.get(3).map_or(false, |mode| mode == "write") {
+                drop(volume);
+                let writer = Writer::open(Device::open_image_for_writing(image_path, offset)?)?;
+                nfs::Server::new_writable(writer, uid.parse()?, gid.parse()?)?
+            } else {
+                nfs::Server::new(volume, uid.parse()?, gid.parse()?)?
+            };
             let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
             become_user(uid.parse()?, gid.parse()?)?;
             println!("port {}", listener.local_addr()?.port());
@@ -71,6 +77,42 @@ fn run(args: &[String]) -> Outcome {
             writer.write(reference, at, &data)?;
             writer.finish()?;
         }
+        ("edit", None) => {
+            drop(volume);
+            let mut writer = Writer::open(Device::open_image_for_writing(image_path, offset)?)?;
+            for line in std::io::stdin().lines() {
+                let line = line?;
+                edit(&mut writer, &line).map_err(|e| format!("{line}: {e}"))?;
+            }
+            writer.finish()?;
+        }
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
+
+fn edit(writer: &mut Writer, line: &str) -> Outcome {
+    let (command, path) = line.split_once(' ').ok_or(USAGE)?;
+    if command == "resize" {
+        let (size, path) = path.split_once(' ').ok_or(USAGE)?;
+        let reference = writer.volume().find_reference(path)?;
+        return Ok(writer.resize(reference, size.parse()?)?);
+    }
+    let split = |path: &str| -> Result<(u64, String), Error> {
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        Ok((writer.volume().find_reference(folder)?, name.to_owned()))
+    };
+    if command == "rename" {
+        let (old, new) = path.split_once('|').ok_or(USAGE)?;
+        let ((from, name), (to, new)) = (split(old)?, split(new)?);
+        return Ok(writer.rename(from, &name, to, &new)?);
+    }
+    let (folder, name) = split(path)?;
+    let name = name.as_str();
+    match command {
+        "create" => writer.create(folder, name, false).map(drop)?,
+        "folder" => writer.create(folder, name, true).map(drop)?,
+        "delete" => writer.delete(folder, name)?,
         _ => return Err(USAGE.into()),
     }
     Ok(())

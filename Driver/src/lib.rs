@@ -2,6 +2,8 @@
 //! damaged structures give an error, never a panic or made-up data.
 
 pub mod device;
+mod files;
+mod index;
 pub mod lznt1;
 pub mod nfs;
 pub mod record;

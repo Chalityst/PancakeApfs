@@ -1,4 +1,4 @@
-//! Changes files on a volume. For now only the contents of existing files, which can also grow.
+//! Changes files on a volume. This part changes contents; files.rs creates and deletes.
 //!
 //! The volume is marked as in need of a check before the first change, and the mark is removed only when
 //! everything has reached the disk. If anything goes wrong in between, the mark stays and Windows checks
@@ -13,21 +13,21 @@ const MFT_MIRROR: u64 = 1;
 const LOG_FILE: u64 = 2;
 const VOLUME: u64 = 3;
 /// Lower records belong to the file system itself.
-const FIRST_FILE: u64 = 24;
+pub(crate) const FIRST_FILE: u64 = 24;
 /// The folder of the change journal and other parts of the file system.
 const EXTEND: u64 = 11;
 const DIRTY: u16 = 1;
-const DEEPEST: usize = 1 << 15;
-const READ_ONLY_FILE: u32 = 1;
+pub(crate) const DEEPEST: usize = 1 << 15;
+pub(crate) const READ_ONLY_FILE: u32 = 1;
 
 pub struct Writer {
-    volume: Volume,
+    pub(crate) volume: Volume,
     /// How many of the first records have a second copy.
     mirrored: u64,
     /// Where the file system keeps its own data: first cluster and the one after the last, sorted.
-    system: Vec<(u64, u64)>,
+    pub(crate) system: Vec<(u64, u64)>,
     marked: bool,
-    broken: bool,
+    pub(crate) broken: bool,
 }
 
 impl Writer {
@@ -71,7 +71,7 @@ impl Writer {
     }
 
     /// Checks everything that could make a change to this file unsafe.
-    fn changeable(&self, reference: u64) -> Result<File> {
+    pub(crate) fn changeable(&self, reference: u64) -> Result<File> {
         if self.broken {
             return Err(Error::Refused("an earlier change failed"));
         }
@@ -98,21 +98,31 @@ impl Writer {
             if initialized > size || space.map_or(true, |space| *size > space) {
                 return Err(Error::Corrupt("the sizes of the file do not fit together"));
             }
-            for run in runs {
-                let Some(first) = run.lcn else { continue };
-                let end = first.checked_add(run.clusters).ok_or(Error::Corrupt("run is too long"))?;
-                let next = self.system.partition_point(|(_, stop)| *stop <= first);
-                if self.system.get(next).map_or(false, |(start, _)| *start < end) {
-                    return Err(Error::Corrupt("the file overlaps the file system's own data"));
-                }
+            self.check_runs(runs)?;
+        }
+        self.check_folder(self.volume.parent(&file)? & MFT_REF_MASK)?;
+        Ok(file)
+    }
+
+    /// Fails if any of this space belongs to the file system.
+    pub(crate) fn check_runs(&self, runs: &[Run]) -> Result<()> {
+        for run in runs {
+            let Some(first) = run.lcn else { continue };
+            let end = first.checked_add(run.clusters).ok_or(Error::Corrupt("run is too long"))?;
+            let next = self.system.partition_point(|(_, stop)| *stop <= first);
+            if end > self.volume.clusters || self.system.get(next).map_or(false, |(start, _)| *start < end) {
+                return Err(Error::Corrupt("the file overlaps the file system's own data"));
             }
         }
-        // Files in this folder belong to the file system too, although their numbers are not low.
-        let mut folder = self.volume.parent(&file)? & MFT_REF_MASK;
+        Ok(())
+    }
+
+    /// Fails if this folder is part of the file system. The root folder is not.
+    pub(crate) fn check_folder(&self, mut folder: u64) -> Result<()> {
         for _ in 0..DEEPEST {
             match folder {
-                ROOT => return Ok(file),
-                EXTEND => return Err(Error::Refused("this file belongs to the file system")),
+                ROOT => return Ok(()),
+                0..=EXTEND => return Err(Error::Refused("this belongs to the file system")),
                 _ => folder = self.volume.parent(&self.volume.file(folder)?)? & MFT_REF_MASK,
             }
         }
@@ -120,7 +130,7 @@ impl Writer {
     }
 
     /// Whether all of these clusters are marked as used.
-    fn is_used(&self, first: u64, count: u64) -> Result<bool> {
+    pub(crate) fn is_used(&self, first: u64, count: u64) -> Result<bool> {
         let file = self.volume.file(VOLUME_BITMAP)?;
         let map = file.attribute(DATA, "").ok_or(Error::Corrupt("the cluster bitmap has no data"))?;
         let end = first.checked_add(count).ok_or(Error::Corrupt("run is too long"))?;
@@ -160,7 +170,7 @@ impl Writer {
             if size <= self.volume.record_size as u64 {
                 let mut value = old.clone();
                 value.resize(size as usize, 0);
-                match edit(record.clone(), now, |raw| replace(raw, place, &resident(id, &value))) {
+                match edit(record.clone(), now, |raw| replace(raw, place, &resident(DATA, "", id, &value))) {
                     Ok(edited) => {
                         let allocated = size.div_ceil(8) * 8;
                         return self.change(|w| {
@@ -187,7 +197,7 @@ impl Writer {
         }
         let allocated = runs.iter().map(|r| r.clusters).sum::<u64>() * cluster;
         let edited =
-            edit(record, now, |raw| replace(raw, place, &mapped(id, &runs, allocated, size, initialized)))?;
+            edit(record, now, |raw| replace(raw, place, &mapped(DATA, "", id, &runs, [allocated, size, initialized])))?;
         self.change(|w| {
             w.claim(&added)?;
             if !old.is_empty() {
@@ -197,7 +207,7 @@ impl Writer {
                 w.put_runs(&runs, 0, &first)?;
             }
             // The record may only point at space that is really its own.
-            w.volume.device.sync()?;
+            w.volume.device.order()?;
             w.store(number, edited)?;
             w.update_index(&indexed, now, allocated, size)
         })
@@ -218,6 +228,8 @@ impl Writer {
         let content = file.attribute(DATA, "").ok_or(Error::Corrupt("file has no data"))?;
         let record = self.load(number)?;
         let now = windows_time();
+        let indexed = self.index_places(&file, number)?;
+        let dates = [(16, now), (24, now)];
         match &content.content {
             Content::Resident(_) => {
                 let (start, _) = locate(&record, DATA)?.ok_or(Error::Unsupported("data outside the main record"))?;
@@ -225,7 +237,10 @@ impl Writer {
                     let value = start + u16_at(raw, start + 20)? as usize + at as usize;
                     put(raw, value, data)
                 })?;
-                self.change(|w| w.store(number, edited))
+                self.change(|w| {
+                    w.store(number, edited)?;
+                    w.set_index(&indexed, &dates)
+                })
             }
             Content::Mapped { runs, initialized, .. } => {
                 // Space past the initialized size holds old disk contents, so it is cleared on the way.
@@ -262,15 +277,16 @@ impl Writer {
                         rest = next;
                     }
                     // The record may only point at contents that are really there.
-                    w.volume.device.sync()?;
-                    w.store(number, edited)
+                    w.volume.device.order()?;
+                    w.store(number, edited)?;
+                    w.set_index(&indexed, &dates)
                 })
             }
         }
     }
 
     /// Finds free clusters, right after `last` if possible, otherwise in as few pieces as is simple.
-    fn find_free(&self, count: u64, last: Option<&Run>) -> Result<Vec<Run>> {
+    pub(crate) fn find_free(&self, count: u64, last: Option<&Run>) -> Result<Vec<Run>> {
         if count == 0 {
             return Ok(Vec::new());
         }
@@ -279,17 +295,22 @@ impl Writer {
         if count > self.volume.clusters {
             return Err(Error::Refused("the volume is full"));
         }
+        // Most files grow at their end, and that needs only a small part of the bitmap.
+        if let Some((lcn, clusters)) = last.and_then(|r| r.lcn.map(|lcn| (lcn, r.clusters))) {
+            let next = lcn + clusters;
+            if next + count <= self.volume.clusters {
+                let part = self.volume.read_file(&file, next / 8, ((next + count).div_ceil(8) - next / 8) as usize)?;
+                let free = |n: u64| part.get((n / 8 - next / 8) as usize).map_or(false, |b| b >> (n % 8) & 1 == 0);
+                if (next..next + count).all(free) {
+                    return Ok(vec![Run { lcn: Some(next), clusters: count }]);
+                }
+            }
+        }
         let map = self.volume.read_file(&file, 0, length as usize)?;
         if map.len() as u64 != length {
             return Err(Error::Corrupt("cluster bitmap is too short"));
         }
         let free = |n: u64| n < self.volume.clusters && map[(n / 8) as usize] >> (n % 8) & 1 == 0;
-        if let Some((lcn, clusters)) = last.and_then(|r| r.lcn.map(|lcn| (lcn, r.clusters))) {
-            let next = lcn + clusters;
-            if (next..next.saturating_add(count)).all(free) {
-                return Ok(vec![Run { lcn: Some(next), clusters: count }]);
-            }
-        }
         let mut pieces: Vec<Run> = Vec::new();
         let mut at = 1; // cluster 0 holds the boot sector
         while at < self.volume.clusters {
@@ -325,27 +346,43 @@ impl Writer {
     }
 
     /// Marks clusters as used.
-    fn claim(&self, runs: &[Run]) -> Result<()> {
+    pub(crate) fn claim(&self, runs: &[Run]) -> Result<()> {
+        self.mark_clusters(runs, true)
+    }
+
+    /// Marks clusters as free. Nothing may point at them any more.
+    pub(crate) fn release(&self, runs: &[Run]) -> Result<()> {
+        self.check_runs(runs)?;
+        self.mark_clusters(runs, false)
+    }
+
+    pub(crate) fn mark_clusters(&self, runs: &[Run], used: bool) -> Result<()> {
         let file = self.volume.file(VOLUME_BITMAP)?;
         let map = file.attribute(DATA, "").ok_or(Error::Corrupt("the cluster bitmap has no data"))?;
         for run in runs {
-            let first = run.lcn.ok_or(Error::Corrupt("free space without a place"))?;
-            let from = first / 8;
-            let mut part = self.volume.read(map, from, ((first + run.clusters).div_ceil(8) - from) as usize)?;
-            for n in first..first + run.clusters {
-                let byte = part.get_mut((n / 8 - from) as usize).ok_or(Error::Corrupt("cluster bitmap is too short"))?;
-                if *byte >> (n % 8) & 1 != 0 {
-                    return Err(Error::Corrupt("free space is in use"));
-                }
-                *byte |= 1 << (n % 8);
+            if let Some(first) = run.lcn {
+                self.set_bits(map, first, run.clusters, used)?;
             }
-            self.overwrite(map, from, &part)?;
         }
         Ok(())
     }
 
+    /// Changes bits of a bitmap. All of them must have the other value before.
+    pub(crate) fn set_bits(&self, map: &Attribute, first: u64, count: u64, on: bool) -> Result<()> {
+        let from = first / 8;
+        let mut part = self.volume.read(map, from, ((first + count).div_ceil(8) - from) as usize)?;
+        for n in first..first + count {
+            let byte = part.get_mut((n / 8 - from) as usize).ok_or(Error::Corrupt("bitmap is too short"))?;
+            if (*byte >> (n % 8) & 1 != 0) == on {
+                return Err(Error::Corrupt("a bitmap is wrong"));
+            }
+            *byte ^= 1 << (n % 8);
+        }
+        self.overwrite(map, from, &part)
+    }
+
     /// Folders keep a copy of each file's dates and size. Finds all of them, one for each name.
-    fn index_places(&self, file: &File, number: u64) -> Result<Vec<IndexPlace>> {
+    pub(crate) fn index_places(&self, file: &File, number: u64) -> Result<Vec<IndexPlace>> {
         let mut places = Vec::new();
         for name in file.attributes.iter().filter(|a| a.kind == FILE_NAME) {
             let Content::Resident(key) = &name.content else {
@@ -385,14 +422,15 @@ impl Writer {
         Ok(places)
     }
 
-    fn update_index(&self, places: &[IndexPlace], now: u64, allocated: u64, size: u64) -> Result<()> {
+    pub(crate) fn update_index(&self, places: &[IndexPlace], now: u64, allocated: u64, size: u64) -> Result<()> {
+        self.set_index(places, &[(16, now), (24, now), (40, allocated), (48, size)])
+    }
+
+    /// Changes numbers in the copies that folders keep of a file's name, dates and sizes.
+    pub(crate) fn set_index(&self, places: &[IndexPlace], values: &[(usize, u64)]) -> Result<()> {
         for place in places {
             let set = |raw: &mut [u8]| -> Result<()> {
-                let key = place.at + 16;
-                put(raw, key + 16, &now.to_le_bytes())?;
-                put(raw, key + 24, &now.to_le_bytes())?;
-                put(raw, key + 40, &allocated.to_le_bytes())?;
-                put(raw, key + 48, &size.to_le_bytes())
+                values.iter().try_for_each(|(at, value)| put(raw, place.at + 16 + at, &value.to_le_bytes()))
             };
             match place.block {
                 None => {
@@ -416,19 +454,25 @@ impl Writer {
     }
 
     /// Removes the mark. Without this call Windows checks the volume.
-    pub fn finish(self) -> Result<()> {
+    pub fn finish(mut self) -> Result<()> {
+        self.settle()
+    }
+
+    /// Like `finish`, but more changes can follow.
+    pub fn settle(&mut self) -> Result<()> {
         if self.broken {
             return Err(Error::Refused("an earlier change failed"));
         }
         self.volume.device.sync()?;
         if self.marked {
             self.mark(false)?;
+            self.marked = false;
             self.volume.device.sync()?;
         }
         Ok(())
     }
 
-    fn change(&mut self, work: impl FnOnce(&Writer) -> Result<()>) -> Result<()> {
+    pub(crate) fn change(&mut self, work: impl FnOnce(&Writer) -> Result<()>) -> Result<()> {
         // Stays set if anything below fails.
         self.broken = true;
         if !self.marked {
@@ -441,7 +485,7 @@ impl Writer {
         Ok(())
     }
 
-    fn mark(&self, dirty: bool) -> Result<()> {
+    pub(crate) fn mark(&self, dirty: bool) -> Result<()> {
         let mut raw = self.load(VOLUME)?;
         let (start, _) = locate(&raw, VOLUME_INFORMATION)?.ok_or(Error::Corrupt("volume information is missing"))?;
         let flags = start + u16_at(&raw, start + 20)? as usize + 10;
@@ -451,7 +495,7 @@ impl Writer {
     }
 
     /// A record with its sector markers undone.
-    fn load(&self, number: u64) -> Result<Vec<u8>> {
+    pub(crate) fn load(&self, number: u64) -> Result<Vec<u8>> {
         let size = self.volume.record_size;
         let mut raw = self.volume.read(&self.volume.mft, number * size as u64, size)?;
         if raw.len() != size {
@@ -461,7 +505,7 @@ impl Writer {
         Ok(raw)
     }
 
-    fn store(&self, number: u64, mut raw: Vec<u8>) -> Result<()> {
+    pub(crate) fn store(&self, number: u64, mut raw: Vec<u8>) -> Result<()> {
         protect(&mut raw)?;
         Record::parse(raw.clone())?;
         let at = number * self.volume.record_size as u64;
@@ -474,14 +518,14 @@ impl Writer {
         Ok(())
     }
 
-    fn overwrite(&self, attribute: &Attribute, at: u64, data: &[u8]) -> Result<()> {
+    pub(crate) fn overwrite(&self, attribute: &Attribute, at: u64, data: &[u8]) -> Result<()> {
         match &attribute.content {
             Content::Mapped { runs, .. } if attribute.flags == 0 => self.put_runs(runs, at, data),
             _ => Err(Error::Corrupt("file system data is stored in an unexpected way")),
         }
     }
 
-    fn put_runs(&self, runs: &[Run], at: u64, mut data: &[u8]) -> Result<()> {
+    pub(crate) fn put_runs(&self, runs: &[Run], at: u64, mut data: &[u8]) -> Result<()> {
         for (position, length) in (Pieces { volume: &self.volume, runs }).find(at, data.len() as u64)? {
             let (part, next) = data.split_at(length as usize);
             self.volume.device.write(position, part)?;
@@ -492,7 +536,7 @@ impl Writer {
 }
 
 /// Where a folder keeps its copy of a file's details: in its record, or in a block (position, length).
-struct IndexPlace {
+pub(crate) struct IndexPlace {
     folder: u64,
     block: Option<(u64, usize)>,
     at: usize,
@@ -550,40 +594,8 @@ fn find_entry(raw: &[u8], header: usize, matches: impl Fn(&[u8]) -> Result<bool>
     }
 }
 
-fn resident(id: u16, value: &[u8]) -> Vec<u8> {
-    let mut out = vec![0; (24 + value.len()).div_ceil(8) * 8];
-    let length = out.len() as u32;
-    out[..4].copy_from_slice(&DATA.to_le_bytes());
-    out[4..8].copy_from_slice(&length.to_le_bytes());
-    out[10] = 24;
-    out[14..16].copy_from_slice(&id.to_le_bytes());
-    out[16..20].copy_from_slice(&(value.len() as u32).to_le_bytes());
-    out[20] = 24;
-    out[24..24 + value.len()].copy_from_slice(value);
-    out
-}
-
-fn mapped(id: u16, runs: &[Run], allocated: u64, size: u64, initialized: u64) -> Vec<u8> {
-    let coded = encode_runs(runs);
-    let clusters: u64 = runs.iter().map(|r| r.clusters).sum();
-    let mut out = vec![0; (64 + coded.len()).div_ceil(8) * 8];
-    let length = out.len() as u32;
-    out[..4].copy_from_slice(&DATA.to_le_bytes());
-    out[4..8].copy_from_slice(&length.to_le_bytes());
-    out[8] = 1;
-    out[10] = 64;
-    out[14..16].copy_from_slice(&id.to_le_bytes());
-    out[24..32].copy_from_slice(&clusters.wrapping_sub(1).to_le_bytes());
-    out[32] = 64;
-    out[40..48].copy_from_slice(&allocated.to_le_bytes());
-    out[48..56].copy_from_slice(&size.to_le_bytes());
-    out[56..64].copy_from_slice(&initialized.to_le_bytes());
-    out[64..64 + coded.len()].copy_from_slice(&coded);
-    out
-}
-
 /// Makes a change to a record and updates its dates.
-fn edit(mut raw: Vec<u8>, now: u64, change: impl FnOnce(&mut [u8]) -> Result<()>) -> Result<Vec<u8>> {
+pub(crate) fn edit(mut raw: Vec<u8>, now: u64, change: impl FnOnce(&mut [u8]) -> Result<()>) -> Result<Vec<u8>> {
     let (start, _) = locate(&raw, STANDARD_INFORMATION)?.ok_or(Error::Corrupt("file has no dates"))?;
     let times = start + u16_at(&raw, start + 20)? as usize;
     put(&mut raw, times + 8, &now.to_le_bytes())?;
@@ -592,20 +604,19 @@ fn edit(mut raw: Vec<u8>, now: u64, change: impl FnOnce(&mut [u8]) -> Result<()>
     Ok(raw)
 }
 
-fn put(raw: &mut [u8], at: usize, data: &[u8]) -> Result<()> {
+pub(crate) fn put(raw: &mut [u8], at: usize, data: &[u8]) -> Result<()> {
     bytes(raw, at, data.len())?;
     raw[at..at + data.len()].copy_from_slice(data);
     Ok(())
 }
 
-fn windows_time() -> u64 {
+pub(crate) fn windows_time() -> u64 {
     let since_1970 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     116_444_736_000_000_000 + (since_1970.as_nanos() / 100) as u64
 }
 
-/// Whether the journal has nothing left to replay.
 /// Everything that the file system's own files use, sorted.
-fn system_clusters(volume: &Volume) -> Result<Vec<(u64, u64)>> {
+pub(crate) fn system_clusters(volume: &Volume) -> Result<Vec<(u64, u64)>> {
     let mut all = vec![(0, 1)]; // the boot sector
     for number in 0..FIRST_FILE {
         let size = volume.record_size;
@@ -629,6 +640,7 @@ fn system_clusters(volume: &Volume) -> Result<Vec<(u64, u64)>> {
     Ok(all)
 }
 
+/// Whether the journal has nothing left to replay.
 fn log_is_clean(volume: &Volume) -> Result<bool> {
     let log = volume.file(LOG_FILE)?;
     let first = volume.read_file(&log, 0, 4096)?;

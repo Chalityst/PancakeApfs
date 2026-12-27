@@ -304,6 +304,203 @@ fn closing_an_image_frees_it_at_once() {
     });
 }
 
+fn split(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+fn create(writer: &mut Writer, path: &str, is_folder: bool) -> Result<u64, Error> {
+    let (folder, name) = split(path);
+    let folder = writer.volume().find_reference(folder)?;
+    writer.create(folder, name, is_folder)
+}
+
+fn delete(writer: &mut Writer, path: &str) -> Result<(), Error> {
+    let (folder, name) = split(path);
+    let folder = writer.volume().find_reference(folder)?;
+    writer.delete(folder, name)
+}
+
+fn rename(writer: &mut Writer, from: &str, to: &str) -> Result<(), Error> {
+    let ((folder, name), (to, new)) = (split(from), split(to));
+    let (folder, to) = (writer.volume().find_reference(folder)?, writer.volume().find_reference(to)?);
+    writer.rename(folder, name, to, new)
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_uppercase() == b.to_uppercase()
+}
+
+#[test]
+fn renaming_moves_folders_and_refuses_what_makes_no_sense() {
+    let image = Image::new("rename");
+    let mut want = image.files();
+    let mut writer = image.writer().unwrap();
+    for folder in ["one", "one/two", "one/two/three", "empty folder"] {
+        create(&mut writer, folder, true).unwrap();
+    }
+    rename(&mut writer, "small.txt", "one/two/three/Small.TXT").unwrap();
+    rename(&mut writer, "one/two", "moved").unwrap();
+    rename(&mut writer, "moved", "MOVED").unwrap();
+    rename(&mut writer, "one", "empty folder").unwrap(); // replaces it, because it is empty
+    for (from, to) in [("MOVED", "MOVED/three/x"), ("MOVED", "MOVED/x"), ("many", "MOVED"), ("large.bin", "many"),
+        ("many", "large.bin"), ("large.bin", "a?"), ("large.bin", "MOVED/.")] {
+        assert!(matches!(rename(&mut writer, from, to), Err(Error::Refused(_))), "{from} {to}");
+    }
+    assert!(matches!(rename(&mut writer, "missing", "x"), Err(Error::NotFound)));
+    rename(&mut writer, "large.bin", "large.bin").unwrap();
+    let reference = writer.volume().find_reference("large.bin").unwrap();
+    writer.set_times(reference, Some(132_000_000_000_000_000), Some(133_000_000_000_000_000)).unwrap();
+    let file = writer.volume().file(reference).unwrap();
+    assert_eq!((file.modified, file.accessed), (132_000_000_000_000_000, 133_000_000_000_000_000));
+    writer.finish().unwrap();
+    let data = want.remove("small.txt").unwrap();
+    want.insert("MOVED/three/Small.TXT".into(), data);
+    assert!(image.files() == want);
+    check_space(&image);
+}
+
+/// Creates, deletes, writes and resizes at random, and compares everything after each round.
+fn random_life(image: &Image, seed: u64, rounds: usize) {
+    let mut model = image.files();
+    let mut random = Random(seed);
+    let mut folders = vec![String::new(), "many/".into(), "a/nothing here/".into()];
+    let letters: Vec<char> = "abcXYZ019 _-ßéÉ日🥞".chars().collect();
+    for round in 0..rounds {
+        let mut writer = image.writer().unwrap();
+        for step in 0..400 {
+            let context = |e: Error| -> () { panic!("seed {seed} round {round} step {step}: {e}") };
+            let names: Vec<String> = model.keys().filter(|n| *n != "sparse").cloned().collect();
+            let any = names[random.below(names.len())].clone();
+            // Some rounds mostly add, others mostly remove.
+            let choice = random.below(13) + if round % 2 == 0 { 0 } else { 3 };
+            match choice {
+                0..=4 => {
+                    let folder = &folders[random.below(folders.len())];
+                    let length = [3, 12, 60, 118][random.below(4)];
+                    let mut name: String = (0..length).map(|_| letters[random.below(letters.len())]).collect();
+                    name.push('x');
+                    let path = format!("{folder}{name}");
+                    let exists = writer.volume().find_reference(&path).is_ok();
+                    let is_folder = random.below(12) == 0;
+                    match create(&mut writer, &path, is_folder) {
+                        Ok(_) if is_folder => folders.push(path + "/"),
+                        Ok(_) => assert!(!exists && model.insert(path, Vec::new()).is_none()),
+                        Err(Error::Refused(_)) if exists => {}
+                        Err(e) => context(e),
+                    }
+                }
+                5 => {
+                    let want = model.get_mut(&any).unwrap();
+                    let at = random.below(want.len() + 1);
+                    let data: Vec<u8> = (0..random.below(20_000) + 1).map(|_| random.below(256) as u8).collect();
+                    let reference = writer.volume().find_reference(&any).unwrap();
+                    writer.write(reference, at as u64, &data).unwrap_or_else(context);
+                    want.resize(want.len().max(at + data.len()), 0);
+                    want[at..at + data.len()].copy_from_slice(&data);
+                }
+                6 => {
+                    let want = model.get_mut(&any).unwrap();
+                    let size = [0, random.below(500), random.below(want.len() + 1), want.len() + random.below(9000)];
+                    let size = size[random.below(4)];
+                    let reference = writer.volume().find_reference(&any).unwrap();
+                    writer.resize(reference, size as u64).unwrap_or_else(context);
+                    want.resize(size, 0);
+                }
+                10..=12 => {
+                    // Rename or move, sometimes over another file, sometimes only changing the case.
+                    let to = match random.below(4) {
+                        0 => names[random.below(names.len())].clone(),
+                        1 => {
+                            let (folder, name) = split(&any);
+                            let name = if random.below(2) == 0 { name.to_uppercase() } else { name.to_lowercase() };
+                            if folder.is_empty() { name } else { format!("{folder}/{name}") }
+                        }
+                        _ => {
+                            let name: String = (0..random.below(90) + 1).map(|_| letters[random.below(8)]).collect();
+                            format!("{}{name}r", folders[random.below(folders.len())])
+                        }
+                    };
+                    let there = writer.volume().find_reference(&to).ok();
+                    // Rust writes ß as SS, Windows does not.
+                    if there.map_or(false, |r| writer.volume().file(r).unwrap().is_directory) || any.contains('ß') {
+                        continue;
+                    }
+                    let same = there == writer.volume().find_reference(&any).ok();
+                    rename(&mut writer, &any, &to).unwrap_or_else(context);
+                    let data = model.remove(&any).unwrap();
+                    if there.is_some() && !same {
+                        // It may be known by a name in another case.
+                        let gone = model.keys().find(|n| same_name(n, &to)).unwrap().clone();
+                        model.remove(&gone);
+                    }
+                    model.insert(to, data);
+                }
+                _ => {
+                    delete(&mut writer, &any).unwrap_or_else(context);
+                    model.remove(&any);
+                }
+            }
+        }
+        writer.finish().unwrap();
+        assert!(image.files() == model, "seed {seed} round {round}");
+        check_space(image);
+    }
+}
+
+#[test]
+fn random_life_on_small_clusters() {
+    random_life(&Image::new("life"), 11, 6);
+}
+
+#[test]
+fn random_life_on_large_clusters() {
+    random_life(&Image::with_clusters("life64", 65536), 12, 4);
+}
+
+#[test]
+fn a_folder_can_fill_up_and_become_empty() {
+    let image = Image::new("fill");
+    let free = image.volume().free().unwrap();
+    let mut writer = image.writer().unwrap();
+    create(&mut writer, "new", true).unwrap();
+    let mut random = Random(5);
+    let mut names: Vec<String> = (0..2000).map(|i| format!("new/{i} {}", "n".repeat(random.below(80) + 1))).collect();
+    names.iter().for_each(|name| assert!(create(&mut writer, name, false).is_ok()));
+    writer.finish().unwrap();
+    check_space(&image);
+    assert_eq!(image.files().len(), 3010 + 2000);
+
+    let mut writer = image.writer().unwrap();
+    assert!(matches!(delete(&mut writer, "new"), Err(Error::Refused(_))));
+    while !names.is_empty() {
+        delete(&mut writer, &names.swap_remove(random.below(names.len()))).unwrap();
+    }
+    delete(&mut writer, "new").unwrap();
+    writer.finish().unwrap();
+    check_space(&image);
+    assert_eq!(image.files().len(), 3010);
+    // Only the file table stays larger.
+    assert!(free - image.volume().free().unwrap() < 3_000_000);
+}
+
+#[test]
+fn bad_names_are_refused() {
+    let image = Image::new("badnames");
+    let before = std::fs::read(&image.0).unwrap();
+    let mut writer = image.writer().unwrap();
+    let long = "x".repeat(256);
+    for name in ["", ".", "..", "a:b", "a?", "a*b", "tab\t", "end.", "end ", "CON", "nul.txt", "Com1", "a\\b", "SMALL.txt", &long] {
+        assert!(matches!(writer.create(ROOT, name, false), Err(Error::Refused(_))), "{name}");
+    }
+    for system in (0..24).filter(|n| *n != ROOT) {
+        assert!(writer.create(system, "x", false).is_err());
+    }
+    assert!(matches!(writer.delete(ROOT, "missing"), Err(Error::NotFound)));
+    assert!(writer.delete(ROOT, "many").is_err());
+    writer.finish().unwrap();
+    assert!(before == std::fs::read(&image.0).unwrap());
+}
+
 #[test]
 fn damaged_files_are_not_changed() {
     let reject = |image: &Image| {

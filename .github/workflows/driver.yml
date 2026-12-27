@@ -19,6 +19,8 @@ jobs:
       - run: bash Driver/tests-real/macos.sh Driver/target/release/pancake-ntfs "$RUNNER_TEMP/test.img" "$RUNNER_TEMP/test.sums"
         env:
           MTIME: 1600000000
+      - run: bash Driver/tests-real/macos-write.sh Driver/target/release/pancake-ntfs "$RUNNER_TEMP/test.img" "$RUNNER_TEMP/changed.img"
+      - run: python3 Driver/tests-real/check-image.py "$RUNNER_TEMP/changed.img"
   linux:
     runs-on: ubuntu-latest
     timeout-minutes: 15

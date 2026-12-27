@@ -10,6 +10,8 @@ pub const INDEX_ROOT: u32 = 0x90;
 pub const INDEX_ALLOCATION: u32 = 0xa0;
 pub const BITMAP: u32 = 0xb0;
 pub const REPARSE_POINT: u32 = 0xc0;
+pub const OBJECT_ID: u32 = 0x40;
+pub const SECURITY_DESCRIPTOR: u32 = 0x50;
 
 const STRIDE: usize = 512;
 
@@ -180,6 +182,96 @@ pub fn encode_runs(runs: &[Run]) -> Vec<u8> {
     }
     out.push(0);
     out
+}
+
+/// The stored form of an attribute whose value is in its record.
+pub fn resident(kind: u32, name: &str, id: u16, value: &[u8]) -> Vec<u8> {
+    let (mut out, start) = head(kind, name, id, 24, value.len());
+    out[16..20].copy_from_slice(&(value.len() as u32).to_le_bytes());
+    out[20..22].copy_from_slice(&(start as u16).to_le_bytes());
+    out[22] = (kind == FILE_NAME) as u8; // it is also in a folder's index
+    out[start..start + value.len()].copy_from_slice(value);
+    out
+}
+
+/// The stored form of an attribute whose value is in clusters. `sizes` in bytes: allocated, used, initialized.
+pub fn mapped(kind: u32, name: &str, id: u16, runs: &[Run], sizes: [u64; 3]) -> Vec<u8> {
+    let coded = encode_runs(runs);
+    let clusters: u64 = runs.iter().map(|r| r.clusters).sum();
+    let (mut out, start) = head(kind, name, id, 64, coded.len());
+    out[8] = 1;
+    out[24..32].copy_from_slice(&clusters.wrapping_sub(1).to_le_bytes());
+    out[32..34].copy_from_slice(&(start as u16).to_le_bytes());
+    for (i, size) in sizes.iter().enumerate() {
+        out[40 + i * 8..48 + i * 8].copy_from_slice(&size.to_le_bytes());
+    }
+    out[start..start + coded.len()].copy_from_slice(&coded);
+    out
+}
+
+/// What both forms have in common, and where the value goes.
+fn head(kind: u32, name: &str, id: u16, size: usize, value: usize) -> (Vec<u8>, usize) {
+    let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let start = (size + name.len()).div_ceil(8) * 8;
+    let mut out = vec![0; (start + value).div_ceil(8) * 8];
+    let length = out.len() as u32;
+    out[..4].copy_from_slice(&kind.to_le_bytes());
+    out[4..8].copy_from_slice(&length.to_le_bytes());
+    out[9] = (name.len() / 2) as u8;
+    out[10..12].copy_from_slice(&(size as u16).to_le_bytes());
+    out[14..16].copy_from_slice(&id.to_le_bytes());
+    out[size..size + name.len()].copy_from_slice(&name);
+    (out, start)
+}
+
+/// An unused record without its sector markers. `mark` is their last number.
+pub fn blank(size: usize, number: u64, sequence: u16, mark: u16) -> Vec<u8> {
+    let mut raw = vec![0; size];
+    let count = size / STRIDE + 1;
+    let start = (48 + count * 2).div_ceil(8) * 8;
+    raw[..4].copy_from_slice(b"FILE");
+    raw[4] = 48;
+    raw[6..8].copy_from_slice(&(count as u16).to_le_bytes());
+    raw[16..18].copy_from_slice(&sequence.to_le_bytes());
+    raw[20..22].copy_from_slice(&(start as u16).to_le_bytes());
+    raw[24..28].copy_from_slice(&(start as u32 + 8).to_le_bytes());
+    raw[28..32].copy_from_slice(&(size as u32).to_le_bytes());
+    raw[44..48].copy_from_slice(&(number as u32).to_le_bytes());
+    raw[48..50].copy_from_slice(&mark.to_le_bytes());
+    raw[start..start + 4].fill(0xff);
+    raw
+}
+
+/// Replaces an attribute or adds it in the right place. `build` gets the attribute's number.
+pub fn set_attribute(raw: &mut [u8], kind: u32, name: &str, build: impl Fn(u16) -> Vec<u8>) -> Result<()> {
+    if let Some(place) = locate_named(raw, kind, name)? {
+        let id = u16_at(raw, place.0 + 14)?;
+        return replace(raw, place, &build(id));
+    }
+    let id = u16_at(raw, 40)?;
+    // Sorted by kind. Nothing here adds a second one of the same kind with a different name.
+    let at = positions(raw)?.into_iter().find(|p| p.0 > kind).map_or(u32_at(raw, 24)? as usize - 8, |p| p.1);
+    replace(raw, (at, 0), &build(id))?;
+    raw[40..42].copy_from_slice(&id.wrapping_add(1).to_le_bytes());
+    Ok(())
+}
+
+/// The kind, start and length of every attribute in a record.
+pub fn positions(raw: &[u8]) -> Result<Vec<(u32, usize, usize)>> {
+    let mut all = Vec::new();
+    let mut at = u16_at(raw, 20)? as usize;
+    loop {
+        let kind = u32_at(raw, at)?;
+        if kind == u32::MAX {
+            return Ok(all);
+        }
+        let length = u32_at(raw, at + 4)? as usize;
+        if length < 24 {
+            return Err(Error::Corrupt("bad attribute length"));
+        }
+        all.push((kind, at, length));
+        at += length;
+    }
 }
 
 /// Replaces an attribute, given its place in a record whose sector markers are undone.

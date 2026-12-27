@@ -39,9 +39,10 @@ done
 echo "ok   changes are refused"
 
 # The mount is already read-only in macOS, so ask the server itself to make changes, and send it nonsense.
-python3 -I - "$PORT" <<'P'
-import random, socket, struct, sys
-port = int(sys.argv[1])
+python3 -I - "$BIN" "$IMAGE" <<'P'
+import random, socket, struct, subprocess, sys
+server = subprocess.Popen([sys.argv[1], 'serve', sys.argv[2], '0:0'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+port = int(server.stdout.readline().split()[1])
 def record(b): return struct.pack('>I', 0x80000000 | len(b)) + b
 def ask(b):
     s = socket.create_connection(('127.0.0.1', port), 5); s.settimeout(5)
@@ -50,7 +51,12 @@ def ask(b):
     while part := s.recv(65536): out += part
     return out
 def call(proc, body, program=100003): return struct.pack('>10I', 7, 0, 2, program, 3, proc, 0, 0, 0, 0) + body
-root = struct.pack('>IQ', 8, 5)
+mount = call(1, struct.pack('>I', 1) + b'/\0\0\0', 100005)
+root = ask(mount)[32:60]
+assert root[:4] == struct.pack('>I', 24)
+assert ask(mount)[28:32] == struct.pack('>I', 13)
+print('ok   only the first mount gets in')
+def handle(n): return root[:4] + struct.pack('>Q', n) + root[12:]
 name = struct.pack('>I', 1) + b'x\0\0\0'
 for proc in [2, 7, 8, 9, 10, 11, 12, 13, 14, 15, 21]:
     reply = ask(call(proc, root + name + bytes(200)))
@@ -58,11 +64,14 @@ for proc in [2, 7, 8, 9, 10, 11, 12, 13, 14, 15, 21]:
 print('ok   the server refuses every change')
 random.seed(1)
 for i in range(1500):
-    body = root if i % 2 else struct.pack('>IQ', 8, random.choice([0, 1, 2, 6, 9, 40, 2**48 - 1, 2**64 - 1]))
+    body = root if i % 2 else handle(random.choice([0, 1, 2, 6, 9, 40, 2**48 - 1, 2**64 - 1]))
     body += random.randbytes(random.randrange(60))
     b = call(random.randrange(24), body, random.choice([100003, 100003, 100005])) if i % 5 else random.randbytes(random.randrange(120))
     reply = ask(b)
     assert len(reply) < 28 or struct.unpack('>I', reply[24:28])[0] != 5, ('crash', b)
+assert server.poll() is None
+server.kill()
+assert 'panicked' not in server.stderr.read()
 print('ok   1500 broken requests handled')
 P
 kill -0 "$PID" || fail "server stopped"; [[ $(cat "$M/small.txt") == small ]] || fail "read"

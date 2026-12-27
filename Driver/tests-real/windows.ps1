@@ -69,6 +69,31 @@ Set-Part 'large.bin' 20000000 (New-Bytes 3000000)
 Set-Part 'many\file with a long name 1234.txt' 2 (New-Bytes 20000)
 # The other name of the same file.
 Copy-Item "$t\out\small.txt" "$t\out\a\b\link.txt" -Force
+# Create, delete and resize: enough to make the file table and an index larger.
+$commands = [Collections.Generic.List[string]]::new()
+function Add-Item([string]$path) { $commands.Add("create $path"); [IO.File]::WriteAllBytes("$t\out\$path", [byte[]]::new(0)) }
+function Remove-One([string]$path) { $commands.Add("delete $path"); [IO.File]::Delete("$t\out\$path") }
+function Set-Size([string]$path, [int]$size) {
+    $commands.Add("resize $size $path"); $f = [IO.File]::OpenWrite("$t\out\$path"); $f.SetLength($size); $f.Close()
+}
+foreach ($d in 'new', 'new/inner', 'new/gone') { $commands.Add("folder $d"); [void][IO.Directory]::CreateDirectory("$t\out\$d") }
+1..1500 | ForEach-Object { Add-Item "new/$_ a new file with a long name" }
+for ($i = 1; $i -le 1500; $i += 3) { Remove-One "new/$i a new file with a long name" }
+for ($i = 0; $i -lt 3000; $i += 2) { Remove-One "many/file with a long name $i.txt" }
+foreach ($f in 'pieces2', 'sparse.bin', 'packed/numbers.txt', 'a/b/link.txt') { Remove-One $f }
+$commands.Add('delete new/gone'); [IO.Directory]::Delete("$t\out\new\gone")
+Set-Size 'pieces1' 100; Set-Size 'large.bin' 0; Set-Size 'small.txt' 50000; Set-Size 'new/2 a new file with a long name' 7
+function Move-One([string]$from, [string]$to) {
+    $commands.Add("rename $from|$to"); if ([IO.File]::Exists("$t\out\$to") -and $from -ne $to) { [IO.File]::Delete("$t\out\$to") }
+    [IO.Directory]::Move("$t\out\$from", "$t\out\$to")
+}
+Move-One 'new/5 a new file with a long name' 'new/6 a new file with a long name' # replaces it
+Move-One 'small.txt' 'new/inner/small.txt'; Move-One 'new/inner' 'a/moved'
+[IO.File]::WriteAllLines("$t\commands", $commands, [Text.UTF8Encoding]::new($false))
+cmd /c "`"$Bin`" edit `"$vhd@$offset`" < `"$t\commands`""
+if ($LASTEXITCODE) { throw 'creating and deleting failed' }
+Set-Part 'new\3 a new file with a long name' 0 (New-Bytes 100000)
+"ok   $($commands.Count) creates, deletes, moves and resizes"
 $want = Get-Hashes "$t\out"
 Invoke-DiskPart "select vdisk file=`"$vhd`"", "attach vdisk"
 Start-Sleep 3
@@ -78,5 +103,11 @@ chkdsk $p | Out-Host
 if ($LASTEXITCODE) { throw "chkdsk found problems ($LASTEXITCODE)" }
 $diff = Compare-Object $want (Get-Hashes "$p\")
 if ($diff) { $diff | Select-Object -First 20 | Out-Host; throw 'files differ after writing' }
+# Windows can go on from there.
+[IO.File]::WriteAllText("$p\new\made by Windows", 'x'); [IO.File]::Delete("$p\new\500 a new file with a long name")
+[IO.File]::AppendAllText("$p\new\2 a new file with a long name", 'more')
+if ((Get-ChildItem "$p\new").Count -ne 999) { throw 'wrong number of new files' }
+chkdsk $p | Out-Host
+if ($LASTEXITCODE) { throw "chkdsk found problems after Windows changed files ($LASTEXITCODE)" }
 Invoke-DiskPart "select vdisk file=`"$vhd`"", "detach vdisk"
 "ok   chkdsk accepts the changed volume and every file is right"

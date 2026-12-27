@@ -6,8 +6,8 @@ PancakeApfs's own NTFS engine, written from scratch in Rust. The app uses it to 
 
 1. **Read** files and folders. Done.
 2. **Connect to macOS** through its built-in NFS client, read-only. Done, and used by the app. Not tested on real drives yet. No kernel extension, macFUSE or Apple developer account.
-3. **Write**, on test images only. Changing files and making them larger works. Making them smaller, creating and deleting are next. Not finished until Windows `chkdsk` finds no errors after every test.
-4. **Write in the app**, through the NFS connection. Before that, also: tell the Windows change journal about changes, and write in whole sectors, which real disks need.
+3. **Write**, on test images only. Changing, resizing, creating, deleting, renaming and moving files work, also through the macOS connection (`serve IMAGE UID:GID write`). Not finished until Windows `chkdsk` finds no errors after every test.
+4. **Write in the app**, on real drives. Before that: tell the Windows change journal about changes, and write in whole sectors, which real disks need.
 
 ## Rules
 
@@ -19,7 +19,7 @@ PancakeApfs's own NTFS engine, written from scratch in Rust. The app uses it to 
 
 ## Not supported yet
 
-Most writing, encrypted files, CompactOS files, links and junctions.
+Writing to compressed, sparse or very fragmented files, encrypted files, CompactOS files, links and junctions.
 
 ## Try it
 

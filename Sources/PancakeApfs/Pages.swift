@@ -86,26 +86,6 @@ struct SpaceBar: View {
     }
 }
 
-struct CommandRow: View {
-    let command: String
-    var body: some View {
-        HStack {
-            Text(command).monospaced().textSelection(.enabled)
-            Spacer()
-            Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(command, forType: .string)
-            } label: {
-                Image(systemName: "doc.on.doc")
-            }
-            .buttonStyle(.pill)
-            .help("Copy")
-            .accessibilityLabel("Copy command")
-        }
-        .padding(.vertical, 8)
-    }
-}
-
 struct DriverPage: View {
     let hasDriver: Bool
     var body: some View {
@@ -130,27 +110,6 @@ struct DriverPage: View {
                 Text(ok ? yes : no).foregroundStyle(.secondary)
                 Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle")
                     .foregroundStyle(ok ? Color.green : Color.secondary)
-            }
-        }
-    }
-}
-
-struct WindowsPage: View {
-    var body: some View {
-        PageBody {
-            Card {
-                CardRow(title: "Turn off Fast Startup",
-                        subtitle: "It leaves Windows drives half open, so recent changes can be missing here. In Windows, run this once as administrator:") { EmptyView() }
-                Hairline()
-                CommandRow(command: "powercfg /h off")
-            }
-            CardHeading("Before You Switch to macOS")
-            Card {
-                CardText("Choose Shut Down in Windows, not Sleep or Hibernate.")
-                Hairline()
-                CardText("If a drive cannot be read, run “chkdsk /f” on it in Windows.")
-                Hairline()
-                CardText("BitLocker drives are not supported.")
             }
         }
     }

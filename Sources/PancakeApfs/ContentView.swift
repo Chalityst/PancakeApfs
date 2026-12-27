@@ -5,7 +5,6 @@ enum Page: Hashable {
     case drives
     case drive(String)
     case driver
-    case windows
     case log
 }
 
@@ -81,18 +80,13 @@ struct ContentView: View {
                     if !drives.isEmpty {
                         VStack(spacing: 0) { ForEach(drives, content: driveButton) }
                     }
-                    if matches("Driver") || matches("Windows Setup") {
-                        VStack(spacing: 0) {
-                            if matches("Driver") {
-                                pageButton(.driver, symbol: "puzzlepiece.fill", color: .purple)
-                            }
-                            if matches("Windows Setup") {
-                                pageButton(.windows, symbol: "power", color: .orange)
-                            }
+                    VStack(spacing: 0) {
+                        if matches("Driver") {
+                            pageButton(.driver, symbol: "puzzlepiece.fill", color: .purple)
                         }
-                    }
-                    if matches("Log") {
-                        pageButton(.log, symbol: "terminal.fill", color: Color(white: 0.2))
+                        if matches("Log") {
+                            pageButton(.log, symbol: "terminal.fill", color: Color(white: 0.2))
+                        }
                     }
                 }
             }
@@ -153,7 +147,6 @@ struct ContentView: View {
         case .drives: return "Drives"
         case .drive(let id): return model.drives.first { $0.id == id }?.name ?? "Drive"
         case .driver: return "Driver"
-        case .windows: return "Windows Setup"
         case .log: return "Log"
         }
     }
@@ -168,8 +161,6 @@ struct ContentView: View {
             PageBody { statusCard; driveDetails(id) }
         case .driver:
             DriverPage(hasDriver: model.hasDriver)
-        case .windows:
-            WindowsPage()
         case .log:
             LogPage()
         }

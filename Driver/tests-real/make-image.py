@@ -84,33 +84,51 @@ def file_name(parent, name, folder):
                        len(name.encode('utf-16le')) // 2, 1) + name.encode('utf-16le')
 
 
+def upper(unit):
+    capital = chr(unit).upper()
+    return ord(capital) if len(capital) == 1 and ord(capital) < 65536 else unit
+
+
+def order(entry):
+    units = struct.unpack(f'<{entry[1][64]}H', entry[1][66:])
+    return [upper(u) for u in units], units
+
+
 def index(entries):
     """The attributes of a folder. entries: (reference, file name attribute)"""
-    coded = []
-    for reference, key in entries:
-        length = (16 + len(key) + 7) // 8 * 8
-        coded.append((struct.pack('<QHHI', reference, length, len(key), 0) + key).ljust(length, b'\0'))
-    end = struct.pack('<QHHI', 0, 16, 0, 2)
+    def code(reference, key, child, flags=0):
+        length = (16 + len(key) + 7) // 8 * 8 + (8 if child is not None else 0)
+        head = struct.pack('<QHHI', reference, length, len(key), flags | (child is not None))
+        if child is None:
+            return (head + key).ljust(length, b'\0')
+        return (head + key).ljust(length - 8, b'\0') + struct.pack('<Q', child)
 
-    def header(body, start):
-        return struct.pack('<IIII', start, start + len(body), start + len(body), 0)
-    top = struct.pack('<IIII', 0x30, 1, BLOCK, 1)
-    if sum(map(len, coded)) < 400:
-        body = b''.join(coded) + end
-        return resident(0x90, top + header(body, 16) + body, '$I30')
-    blocks, current = [], b''
-    for one in coded + [None]:
-        if one is None or len(current) + len(one) > 3900:
-            block = bytearray(BLOCK)
-            struct.pack_into('<4sHHQQ', block, 0, b'INDX', 40, 9, 0, len(blocks))
-            block[24:40] = header(current + end, 40)
-            block[64:64 + len(current) + 16] = current + end
-            blocks.append(protect(block))
-            current = b''
-        current += one or b''
-    bits = ((1 << len(blocks)) - 1).to_bytes(len(blocks) // 64 * 8 + 8, 'little')
-    return (resident(0x90, top + header(end, 16) + end, '$I30')
-            + store(0xa0, b''.join(blocks), '$I30') + resident(0xb0, bits, '$I30'))
+    def node(items, end, start):
+        body = b''.join(code(*item) for item in items) + code(0, b'', end, 2)
+        return struct.pack('<IIII', start, start + len(body), start + len(body) if start == 16 else BLOCK - 24,
+                           end is not None) + bytes(start - 16) + body
+    top = struct.pack('<IIII', 0x30, 1, BLOCK, 1 if CLUSTER <= BLOCK else BLOCK // 512)
+    items, end = [(*entry, None) for entry in sorted(entries, key=order)], None
+    blocks, step = [], max(BLOCK // CLUSTER, 1) if CLUSTER <= BLOCK else BLOCK // 512
+
+    def add_block(items, end):
+        blocks.append(protect(bytearray((struct.pack('<4sHHQQ', b'INDX', 40, 9, 0, len(blocks) * step)
+                                         + node(items, end, 40)).ljust(BLOCK, b'\0'))))
+        return (len(blocks) - 1) * step
+    while sum(len(code(*item)) for item in items) >= 400:
+        above, current = [], []
+        for i, item in enumerate(items):
+            if sum(len(code(*one)) for one in current + [item]) > 3900 and i + 1 < len(items):
+                above.append((*item[:2], add_block(current, item[2])))
+                current = []
+            else:
+                current.append(item)
+        items, end = above, add_block(current, end)
+    root = resident(0x90, top + node(items, end, 16), '$I30')
+    if not blocks:
+        return root
+    bits = ((1 << len(blocks)) - 1).to_bytes((len(blocks) + 63) // 64 * 8, 'little')
+    return root + store(0xa0, b''.join(blocks), '$I30') + resident(0xb0, bits, '$I30')
 
 
 records = {}
@@ -123,6 +141,11 @@ def record(number, attributes, folder=False):
     assert 56 + len(attributes) + 8 <= RECORD, number
     block[56:56 + len(attributes)] = attributes
     block[56 + len(attributes):60 + len(attributes)] = b'\xff' * 4
+    at, count = 56, 0
+    while at < 56 + len(attributes):  # each attribute has its own number
+        struct.pack_into('<H', block, at + 14, count)
+        at, count = at + struct.unpack_from('<I', block, at + 4)[0], count + 1
+    struct.pack_into('<HHI', block, 40, count, 0, number)
     records[number] = protect(block)
 
 
@@ -170,9 +193,7 @@ add({
 
 record(3, resident(0x60, 'Pancake'.encode('utf-16le')) + resident(0x70, struct.pack('<QBBH', 0, 3, 1, 0)))
 # The capital form of every character that has one.
-upper = [chr(n).upper() for n in range(65536)]
-record(10, store(0x80, b''.join(struct.pack('<H', ord(u) if len(u) == 1 and ord(u) < 65536 else n)
-                                 for n, u in enumerate(upper))))
+record(10, store(0x80, struct.pack('<65536H', *map(upper, range(65536)))))
 # A journal with nothing to replay, and room for the copy of the first records.
 log = b''
 for copy in range(2):
@@ -184,11 +205,13 @@ record(2, store(0x80, log + b'\xff' * BLOCK * 14))
 mirror = allocate(1)
 record(1, mapped(0x80, [(mirror, 1)], CLUSTER))
 mft_clusters = clusters(number * RECORD)
-mft, bitmap = allocate(mft_clusters), allocate(1)
+mft, bitmap, mft_bitmap = allocate(mft_clusters), allocate(1), allocate(1)
+image[mft_bitmap * CLUSTER:(mft_bitmap + 1) * CLUSTER] = ((1 << number) - 1).to_bytes(CLUSTER, 'little')
 bits = sum(1 << n for n in used)
 image[bitmap * CLUSTER:(bitmap + 1) * CLUSTER] = bits.to_bytes(CLUSTER, 'little')
 record(6, mapped(0x80, [(bitmap, 1)], (TOTAL + 7) // 8))
-record(0, mapped(0x80, [(mft, mft_clusters)], number * RECORD))
+record(0, mapped(0x80, [(mft, mft_clusters)], mft_clusters * CLUSTER // RECORD * RECORD)
+       + mapped(0xb0, [(mft_bitmap, 1)], (mft_clusters * CLUSTER // RECORD + 63) // 64 * 8))
 for at, block in records.items():
     image[mft * CLUSTER + at * RECORD:mft * CLUSTER + (at + 1) * RECORD] = block
 for at in range(CLUSTER // RECORD):
