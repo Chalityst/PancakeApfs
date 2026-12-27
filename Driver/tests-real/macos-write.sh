@@ -3,7 +3,7 @@
 # Usage: macos-write.sh BIN IMAGE[@OFFSET] [KEEP]   (KEEP: where to leave the changed image)
 # Needs no root, kernel extension or macFUSE. The original image is only read.
 set -euo pipefail
-BIN=$1; FILE=${2%@*}; OFFSET=${2#"$FILE"}
+BIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); FILE=${2%@*}; OFFSET=${2#"$FILE"}
 T=$(cd "$(mktemp -d)" && pwd -P); M=$T/mount; W=$T/want; mkdir "$M" "$W"
 PID=
 fail() { echo "FAIL $*"; exit 1; }

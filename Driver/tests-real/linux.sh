@@ -59,7 +59,7 @@ O=$T/out; commands=$T/commands; : >"$commands"
 mkdir "$O/new" "$O/new/inner 日本"; echo "folder new" >>"$commands"; echo "folder new/inner 日本" >>"$commands"
 for i in $(seq 1500); do echo "create new/$i a new file with a long name" >>"$commands"; : >"$O/new/$i a new file with a long name"; done
 for i in $(seq 1 3 1500); do echo "delete new/$i a new file with a long name" >>"$commands"; rm "$O/new/$i a new file with a long name"; done
-for i in $(seq 0 2 2998); do echo "delete many/file with a long name $i.txt" >>"$commands"; rm "$O/many/file with a long name $i.txt"; done
+for i in $(seq 2 2 3000); do echo "delete many/file with a long name $i.txt" >>"$commands"; rm "$O/many/file with a long name $i.txt"; done
 for f in pieces2 sparse packed/numbers.txt a/hardlink.txt; do echo "delete $f" >>"$commands"; rm "$O/$f"; done
 for r in "100 pieces1" "0 large.bin" "50000 small.txt" "7 new/2 a new file with a long name"; do
   echo "resize $r" >>"$commands"; truncate -s "${r%% *}" "$O/${r#* }"

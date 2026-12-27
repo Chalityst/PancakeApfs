@@ -79,7 +79,7 @@ function Set-Size([string]$path, [int]$size) {
 foreach ($d in 'new', 'new/inner', 'new/gone') { $commands.Add("folder $d"); [void][IO.Directory]::CreateDirectory("$t\out\$d") }
 1..1500 | ForEach-Object { Add-Item "new/$_ a new file with a long name" }
 for ($i = 1; $i -le 1500; $i += 3) { Remove-One "new/$i a new file with a long name" }
-for ($i = 0; $i -lt 3000; $i += 2) { Remove-One "many/file with a long name $i.txt" }
+for ($i = 2; $i -le 3000; $i += 2) { Remove-One "many/file with a long name $i.txt" }
 foreach ($f in 'pieces2', 'sparse.bin', 'packed/numbers.txt', 'a/b/link.txt') { Remove-One $f }
 $commands.Add('delete new/gone'); [IO.Directory]::Delete("$t\out\new\gone")
 Set-Size 'pieces1' 100; Set-Size 'large.bin' 0; Set-Size 'small.txt' 50000; Set-Size 'new/2 a new file with a long name' 7
