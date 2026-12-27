@@ -14,7 +14,6 @@ struct ContentView: View {
     @State private var history: [Page] = [.drives]
     @State private var position = 0
     @State private var search = ""
-    @State private var confirmSystem = false
 
     private var page: Page { history[position] }
 
@@ -37,12 +36,6 @@ struct ContentView: View {
                 .toolbarBackground(.hidden, for: .windowToolbar)
         }
         .task { await model.refresh() }
-        .alert("Allow writing to a Windows system drive?", isPresented: $confirmSystem) {
-            Button("Make Writable", role: .destructive) { Task { await model.applyPending() } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Your selection contains Windows, or a drive that could not be checked. Changing system files can stop Windows from starting.")
-        }
         .alert("Some changes were not made", isPresented: Binding(
             get: { model.message != nil }, set: { if !$0 { model.message = nil } }
         )) {
@@ -116,10 +109,10 @@ struct ContentView: View {
                            symbol: drive.isWindowsSystem ? "desktopcomputer" : "internaldrive.fill",
                            color: drive.isWindowsSystem ? .blue : .gray)
                 Spacer()
-                if drive.isWritable {
-                    Image(systemName: "pencil.circle.fill")
+                if drive.isOpen {
+                    Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
-                        .accessibilityLabel("Writable")
+                        .accessibilityLabel("Open")
                 }
             }
             .frame(height: 32)
@@ -174,7 +167,7 @@ struct ContentView: View {
         case .drive(let id):
             PageBody { statusCard; driveDetails(id) }
         case .driver:
-            DriverPage(status: model.driver)
+            DriverPage(hasDriver: model.hasDriver)
         case .windows:
             WindowsPage()
         case .log:
@@ -202,22 +195,19 @@ struct ContentView: View {
                         .accessibilityLabel("Refresh")
                     if !model.pending.isEmpty {
                         Button("Cancel") { model.changed = [] }.buttonStyle(.pill)
-                        Button("Apply Changes…", action: apply).buttonStyle(.pill(.tinted))
-                    } else if !model.writable.isEmpty {
-                        Button("Make All Read-Only…") { Task { await model.makeAllReadOnly() } }
-                            .buttonStyle(.pill(.destructive))
+                        Button("Apply Changes…") { Task { await model.applyPending() } }.buttonStyle(.pill(.tinted))
+                    } else if !model.open.isEmpty {
+                        Button("Close All…") { Task { await model.closeAll() } }
+                            .buttonStyle(.pill)
                     }
                 }
             }
             .frame(height: 56)
-            if !model.driver.isReady {
-                Hairline()
-                HStack {
-                    CardText(model.driver.hasNTFS3G ? "Install macFUSE before you turn on writing."
-                             : "The NTFS driver is missing from the app.", isWarning: true)
-                    Spacer()
-                    Button("Set Up") { open(.driver) }.buttonStyle(.pill)
-                }
+            Hairline()
+            if model.hasDriver {
+                CardText("Drives open as read-only. Writing is not ready yet.")
+            } else {
+                CardText("The driver is missing. Install PancakeApfs again from the .dmg.", isWarning: true)
             }
         }
     }
@@ -239,22 +229,17 @@ struct ContentView: View {
             }
             ForEach(model.drives) { drive in
                 if drive.id != model.drives.first?.id { Hairline() }
-                writeSwitch(drive, title: drive.name, subtitle: rowText(drive))
+                openSwitch(drive, title: drive.name, subtitle: rowText(drive))
             }
         }
     }
 
     @ViewBuilder private func driveDetails(_ id: String) -> some View {
         if let drive = model.drives.first(where: { $0.id == id }) {
-            CardHeading("Access")
+            CardHeading("Driver")
             Card {
-                writeSwitch(drive, title: "Allow writing",
-                            subtitle: "Lasts until you restart or turn it off.")
-                if drive.isWindowsSystem {
-                    Hairline()
-                    CardText("Windows is installed here. Changing system files can stop it from starting.",
-                             isWarning: true)
-                }
+                openSwitch(drive, title: "Open with PancakeApfs",
+                           subtitle: "Lasts until you restart or turn it off.")
             }
             CardHeading("Details")
             Card {
@@ -280,22 +265,14 @@ struct ContentView: View {
         }
     }
 
-    private func writeSwitch(_ drive: Drive, title: String, subtitle: String) -> some View {
+    private func openSwitch(_ drive: Drive, title: String, subtitle: String) -> some View {
         CardRow(title: title, subtitle: subtitle) {
-            Toggle(title, isOn: Binding(get: { model.wantsWritable(drive) },
+            Toggle(title, isOn: Binding(get: { model.wantsOpen(drive) },
                                         set: { model.setWanted($0, for: drive) }))
                 .labelsHidden()
                 .cardSwitch()
-                .disabled(model.busy || (!model.driver.isReady && !drive.isWritable))
+                .disabled(model.busy || (!model.hasDriver && !drive.isOpen))
         }
-    }
-
-    private func apply() {
-        // Windows can't be ruled out on a drive that isn't mounted.
-        let risky = model.pending.contains {
-            !$0.isWritable && ($0.isWindowsSystem || $0.mountPoint == nil)
-        }
-        if risky { confirmSystem = true } else { Task { await model.applyPending() } }
     }
 
     private func sizeText(_ drive: Drive) -> String {
@@ -304,13 +281,14 @@ struct ContentView: View {
 
     private func rowText(_ drive: Drive) -> String {
         if model.changed.contains(drive.id) {
-            return drive.isWritable ? "Will become read-only" : "Will become writable"
+            return drive.isOpen ? "Will go back to macOS" : "Will open with PancakeApfs"
         }
-        return "\(sizeText(drive)), \(stateText(drive).lowercased())"
+        return "\(sizeText(drive)) · \(stateText(drive))"
     }
 
     private func stateText(_ drive: Drive) -> String {
-        if drive.isWritable { return "Writable" }
-        return drive.mountPoint == nil ? "Not mounted" : "Read-only"
+        if drive.isOpen { return "Open with PancakeApfs" }
+        if drive.mountPoint == nil { return "Not mounted" }
+        return drive.isReadOnly ? "Read-only, by macOS" : "Writable, by another driver"
     }
 }

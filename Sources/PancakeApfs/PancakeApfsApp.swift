@@ -21,23 +21,23 @@ final class DriveModel: ObservableObject {
     @Published var changed: Set<String> = []
     @Published var busy = false
     @Published var message: String?
-    @Published var driver = DriveService.driverStatus
+    @Published var hasDriver = DriveService.hasDriver
 
     var pending: [Drive] { drives.filter { changed.contains($0.id) } }
-    var writable: [Drive] { drives.filter(\.isWritable) }
+    var open: [Drive] { drives.filter(\.isOpen) }
 
     var summary: String {
         if busy { return "Working…" }
-        if !driver.isReady { return "Setup needed" }
-        return writable.isEmpty ? "All read-only" : "\(writable.count) writable"
+        if !hasDriver { return "Driver missing" }
+        return open.isEmpty ? "None open" : "\(open.count) open"
     }
 
-    func wantsWritable(_ drive: Drive) -> Bool {
-        drive.isWritable != changed.contains(drive.id)
+    func wantsOpen(_ drive: Drive) -> Bool {
+        drive.isOpen != changed.contains(drive.id)
     }
 
     func setWanted(_ wanted: Bool, for drive: Drive) {
-        if wanted == drive.isWritable { changed.remove(drive.id) } else { changed.insert(drive.id) }
+        if wanted == drive.isOpen { changed.remove(drive.id) } else { changed.insert(drive.id) }
     }
 
     func refresh() async {
@@ -49,11 +49,11 @@ final class DriveModel: ObservableObject {
 
     func applyPending() async {
         let drives = pending
-        await change(on: drives.filter { !$0.isWritable }, off: drives.filter(\.isWritable))
+        await change(on: drives.filter { !$0.isOpen }, off: drives.filter(\.isOpen))
     }
 
-    func makeAllReadOnly() async {
-        await change(on: [], off: writable)
+    func closeAll() async {
+        await change(on: [], off: open)
     }
 
     private func change(on: [Drive], off: [Drive]) async {
@@ -62,8 +62,8 @@ final class DriveModel: ObservableObject {
         do {
             let failures = try await Task.detached { () throws -> [String] in
                 var failures: [String] = []
-                if !off.isEmpty { failures += try DriveService.setWritable(false, drives: off) }
-                if !on.isEmpty { failures += try DriveService.setWritable(true, drives: on) }
+                if !off.isEmpty { failures += try DriveService.setOpen(false, drives: off) }
+                if !on.isEmpty { failures += try DriveService.setOpen(true, drives: on) }
                 return failures
             }.value
             if !failures.isEmpty { message = failures.joined(separator: "\n\n") }
@@ -76,7 +76,7 @@ final class DriveModel: ObservableObject {
     }
 
     private func reload() async {
-        driver = DriveService.driverStatus
+        hasDriver = DriveService.hasDriver
         do {
             drives = try await Task.detached { try DriveService.listDrives() }.value
             changed.formIntersection(drives.map(\.id))

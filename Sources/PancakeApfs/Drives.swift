@@ -6,14 +6,10 @@ struct Drive: Identifiable, Equatable, Sendable {
     let size: Int64
     let free: Int64?        // nil when not mounted
     let mountPoint: String?
-    let isWritable: Bool
+    /// Opened with PancakeApfs's own driver instead of the one in macOS.
+    let isOpen: Bool
+    let isReadOnly: Bool
     let isWindowsSystem: Bool
-}
-
-struct DriverStatus: Equatable, Sendable {
-    let hasMacFUSE: Bool
-    let hasNTFS3G: Bool
-    var isReady: Bool { hasMacFUSE && hasNTFS3G }
 }
 
 struct CommandResult {
@@ -45,7 +41,7 @@ enum DriveService {
         do {
             for drive in try listDrives() {
                 print(drive.id, drive.name, drive.size, drive.mountPoint ?? "-",
-                      drive.isWritable ? "writable" : "read-only", separator: "|")
+                      drive.isOpen ? "PancakeApfs" : "macOS", separator: "|")
             }
             return 0
         } catch {
@@ -59,14 +55,7 @@ enum DriveService {
         var errorDescription: String? { message }
     }
 
-    static var driverStatus: DriverStatus {
-        let files = FileManager.default
-        return DriverStatus(
-            hasMacFUSE: files.fileExists(atPath: "/Library/Filesystems/macfuse.fs"),
-            hasNTFS3G: ["ntfs-3g", "ntfs-3g.probe"].allSatisfy {
-                Bundle.main.path(forAuxiliaryExecutable: $0) != nil
-            })
-    }
+    static var hasDriver: Bool { Bundle.main.path(forAuxiliaryExecutable: "pancake-ntfs") != nil }
 
     static func listDrives() throws -> [Drive] {
         let mountText = String(decoding: try runCommand("/sbin/mount", []).output, as: UTF8.self)
@@ -84,9 +73,9 @@ enum DriveService {
             guard id.range(of: "^disk[0-9]+s[0-9]+$", options: .regularExpression) != nil,
                   let info = try? plist(["info", "-plist", id]) else { return nil }
             let mount = mounts[id]
-            let options = mount?.options.lowercased() ?? ""
-            let viaFuse = options.contains("fuse")
-            guard viaFuse || (info["FilesystemType"] as? String) == "ntfs" else { return nil }
+            let isOpen = mount?.isOwn ?? false
+            // The second name is used when Paragon's driver is installed.
+            guard isOpen || ["ntfs", "ufsd_NTFS"].contains(info["FilesystemType"] as? String ?? "") else { return nil }
 
             let label = info["VolumeName"] as? String ?? ""
             let mountName = mount.map { URL(fileURLWithPath: $0.path).lastPathComponent }
@@ -99,17 +88,18 @@ enum DriveService {
                          size: size,
                          free: mount.flatMap { freeSpace(at: $0.path) },
                          mountPoint: mount?.path,
-                         isWritable: viaFuse && !options.contains("read-only"),
+                         isOpen: isOpen,
+                         isReadOnly: mount?.isReadOnly ?? true,
                          isWindowsSystem: isSystem)
         }
     }
 
     /// Returns a message for each drive that failed. An empty result means success or cancelled.
-    static func setWritable(_ writable: Bool, drives: [Drive]) throws -> [String] {
+    static func setOpen(_ open: Bool, drives: [Drive]) throws -> [String] {
         guard let helper = Bundle.main.path(forResource: "pancake-helper", ofType: "sh") else {
             throw HelperError(message: "The helper script is missing. Build the app with build.sh.")
         }
-        let words = ["/bin/bash", helper, writable ? "rw" : "ro", String(getuid()), String(getgid())]
+        let words = ["/bin/bash", helper, open ? "on" : "off", String(getuid()), String(getgid())]
             + drives.map(\.id)
         let command = words.map(shellQuote).joined(separator: " ")
         let result = try runCommand("/usr/bin/osascript", [
@@ -138,34 +128,29 @@ enum DriveService {
 
     static func explain(_ code: String) -> String {
         switch code {
-        case "14":
-            return "Windows is hibernated or Fast Startup is on. In Windows, run “powercfg /h off” as administrator, shut down, then try again."
-        case "15":
-            return "Windows did not close this drive cleanly. Start Windows, run “chkdsk /f” on it, shut down, then try again."
-        case "13": return "The file system has errors. Run “chkdsk /f” on it in Windows."
-        case "16", "busy": return "The drive is in use. Close its files and windows, then try again."
-        case "19": return "macOS denied access to the disk. Allow PancakeApfs under Privacy & Security > Full Disk Access."
-        case "21": return "macFUSE could not mount it. Allow macFUSE in Privacy & Security, restart, then try again."
+        case "busy": return "The drive is in use. Close its files and windows, then try again."
+        case "denied": return "macOS denied access to the disk. Allow PancakeApfs under Privacy & Security > Full Disk Access."
+        case "server": return "The driver could not read it. If this drive uses BitLocker, it is not supported. Otherwise, run “chkdsk /f” on it in Windows. The Log page has more."
+        case "mount": return "macOS could not connect to the driver. The Log page has more."
         case "driver": return "The NTFS driver is missing from the app. Install PancakeApfs again from the .dmg."
         case "notntfs": return "This is not an NTFS drive."
-        case "readonly": return "It mounted, but only as read-only."
-        case "flushing": return "Data is still being written. Wait before you eject the drive or restart."
         case "remount": return "It was unmounted, but macOS did not mount it again."
         default: return "Failed (\(code)). See /var/log/pancakeapfs.log."
         }
     }
 
-    /// Lines look like: /dev/disk1s4 on /Volumes/Data (macfuse, local, ...)
-    static func parseMounts(_ text: String) -> [String: (path: String, options: String)] {
-        var result: [String: (path: String, options: String)] = [:]
+    /// Lines look like: /dev/disk1s4 on /Volumes/Data (ntfs, local, ...)
+    /// or, with our own driver: localhost:/disk1s4 on /Volumes/Data (nfs, ...)
+    static func parseMounts(_ text: String) -> [String: (path: String, isOwn: Bool, isReadOnly: Bool)] {
+        var result: [String: (path: String, isOwn: Bool, isReadOnly: Bool)] = [:]
         for line in text.split(separator: "\n").map(String.init) {
-            guard line.hasPrefix("/dev/"),
+            guard let prefix = ["/dev/", "localhost:/"].first(where: line.hasPrefix),
                   let on = line.range(of: " on "),
                   let open = line.range(of: " (", options: .backwards),
                   on.upperBound <= open.lowerBound else { continue }
-            let id = String(line[..<on.lowerBound].dropFirst("/dev/".count))
-            result[id] = (path: String(line[on.upperBound..<open.lowerBound]),
-                          options: String(line[open.upperBound...]))
+            let id = String(line[..<on.lowerBound].dropFirst(prefix.count))
+            result[id] = (path: String(line[on.upperBound..<open.lowerBound]), isOwn: prefix != "/dev/",
+                          isReadOnly: line[open.upperBound...].contains("read-only"))
         }
         return result
     }

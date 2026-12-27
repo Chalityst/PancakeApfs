@@ -5,7 +5,7 @@ import SwiftUI
 struct AppBadge: View {
     let size: CGFloat
 
-    private static let gradient = AngularGradient(stops: [
+    static let gradient = AngularGradient(stops: [
         (0xFF8F01, 0), (0xFDBC01, 30), (0xFDA803, 60), (0xFF6F05, 90), (0xFE52A0, 120), (0xD167FA, 150),
         (0x9B90FC, 180), (0x80A3FE, 210), (0x9099FF, 240), (0xB67BFF, 270), (0xF259D6, 300), (0xFD5B54, 330),
         (0xFF8F01, 360),
@@ -107,30 +107,19 @@ struct CommandRow: View {
 }
 
 struct DriverPage: View {
-    let status: DriverStatus
+    let hasDriver: Bool
     var body: some View {
         PageBody {
             Card {
-                row("NTFS driver", "ntfs-3g, included with PancakeApfs.", status.hasNTFS3G, yes: "Built in", no: "Missing")
+                row("PancakeApfs driver", "Made for this app. Nothing else to install.", hasDriver, yes: "Built in", no: "Missing")
                 Hairline()
-                row("macFUSE", "Lets the driver connect to macOS.", status.hasMacFUSE, yes: "Installed", no: "Not installed")
+                row("Reading", "Files and folders, through the NFS support in macOS.", hasDriver, yes: "Works", no: "Not available")
+                Hairline()
+                row("Writing", "Stays off until Windows finds no errors after every test.", false, yes: "", no: "Not ready yet")
             }
-            CardHeading("Install macFUSE")
+            CardHeading("Not Supported Yet")
             Card {
-                CardRow(title: "1. Download macFUSE and open its installer") {
-                    Link("Download", destination: URL(string: "https://macfuse.github.io")!)
-                }
-                Hairline()
-                CardRow(title: "2. Allow it in System Settings > Privacy & Security") { EmptyView() }
-                Hairline()
-                CardRow(title: "3. Restart your Mac") { EmptyView() }
-            }
-            CardHeading("About ntfs-3g")
-            Card {
-                CardRow(title: "Free software under the GNU GPL",
-                        subtitle: "Its license is included in the app.") {
-                    Link("Source code", destination: URL(string: "https://github.com/tuxera/ntfs-3g/releases/tag/2026.9.28")!)
-                }
+                CardText("BitLocker drives, encrypted files, links, and files compressed with CompactOS.")
             }
         }
     }
@@ -151,7 +140,7 @@ struct WindowsPage: View {
         PageBody {
             Card {
                 CardRow(title: "Turn off Fast Startup",
-                        subtitle: "It leaves Windows drives half open, so PancakeApfs refuses to write to them. In Windows, run this once as administrator:") { EmptyView() }
+                        subtitle: "It leaves Windows drives half open, so recent changes can be missing here. In Windows, run this once as administrator:") { EmptyView() }
                 Hairline()
                 CommandRow(command: "powercfg /h off")
             }
@@ -159,7 +148,7 @@ struct WindowsPage: View {
             Card {
                 CardText("Choose Shut Down in Windows, not Sleep or Hibernate.")
                 Hairline()
-                CardText("If a drive is reported as not closed cleanly, run “chkdsk /f” on it in Windows.")
+                CardText("If a drive cannot be read, run “chkdsk /f” on it in Windows.")
                 Hairline()
                 CardText("BitLocker drives are not supported.")
             }

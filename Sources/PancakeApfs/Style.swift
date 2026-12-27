@@ -153,6 +153,9 @@ struct HistoryButtons: View {
             Color.hairline.frame(width: 1, height: 18)
             button("Forward", "chevron.right", key: "]", enabled: canGoForward, step: 1)
         }
+        // Without its own group, the toolbar names both buttons "Back".
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("History")
     }
 
     private func button(_ name: String, _ symbol: String, key: KeyEquivalent,

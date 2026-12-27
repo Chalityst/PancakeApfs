@@ -3,13 +3,13 @@
 cd "$(dirname "$0")" || exit 1
 T=$(mktemp -d) || exit 1
 export T
-trap 'rm -rf "${T:?}"' EXIT
+trap 'pkill -f "$T/bin/pancake-ntfs"; rm -rf "${T:?}"' EXIT
 mkdir "$T/bin" "$T/Volumes"
 sed -e "s|^DISKUTIL=.*|DISKUTIL=$T/bin/diskutil|" -e "s|^MOUNT=.*|MOUNT=$T/bin/mount|" \
-    -e "s|^UMOUNT=.*|UMOUNT=$T/bin/umount|" \
-    -e "s|^PLUTIL=.*|PLUTIL=$T/bin/plutil|" -e "s|^PGREP=.*|PGREP=$T/bin/pgrep|" \
-    -e "s|^VOLUMES=.*|VOLUMES=$T/Volumes|" -e "s|^LOG=.*|LOG=$T/log|" \
-    -e "s|^DRIVER_DIR=.*|DRIVER_DIR=$T/bin|" ../Resources/pancake-helper.sh > "$T/helper"
+    -e "s|^UMOUNT=.*|UMOUNT=$T/bin/umount|" -e "s|^PLUTIL=.*|PLUTIL=$T/bin/plutil|" \
+    -e "s|^PGREP=.*|PGREP=$T/bin/pgrep|" -e "s|^VOLUMES=.*|VOLUMES=$T/Volumes|" \
+    -e "s|^LOG=.*|LOG=$T/log|" -e "s|^DRIVER=.*|DRIVER=$T/bin/pancake-ntfs|" \
+    ../Resources/pancake-helper.sh > "$T/helper"
 
 cat > "$T/bin/diskutil" <<'X'
 #!/bin/bash
@@ -29,51 +29,68 @@ cat > "$T/bin/plutil" <<'X'
 cat >/dev/null
 case $2 in FilesystemType) cat "$T/fs" ;; VolumeName) cat "$T/label" ;; esac
 X
-cat > "$T/bin/ntfs-3g.probe" <<'X'
+cat > "$T/bin/pancake-ntfs" <<'X'
 #!/bin/bash
-echo "probe $*" >> "$T/calls"; exit "$(cat "$T/probe")"
+echo "pancake-ntfs $*" >> "$T/calls"
+[[ -s $T/error ]] && { cat "$T/error" >&2; exit 1; }
+echo "port 1234"; echo $$ > "$T/pid"; exec sleep 60
 X
-cat > "$T/bin/ntfs-3g" <<'X'
+cat > "$T/bin/mount" <<'X'
 #!/bin/bash
-echo "ntfs-3g $*" >> "$T/calls"
-c=$(cat "$T/code"); [[ $c == 0 ]] && echo "$3 on $4 (macfuse, local)" > "$T/mounts"; exit "$c"
+if [[ $# -eq 0 ]]; then cat "$T/mounts"; exit; fi
+echo "mount $*" >> "$T/calls"; [[ -e $T/nomount ]] && exit 1
+echo "$5 on $6 (nfs, read-only)" > "$T/mounts"
 X
-printf '#!/bin/bash\ncat "$T/mounts"\n' > "$T/bin/mount"
-printf '#!/bin/bash\nexit 1\n' > "$T/bin/pgrep"
+printf '#!/bin/bash\n[[ -s $T/pid ]] && kill -0 "$(cat "$T/pid")" 2>/dev/null && cat "$T/pid"\n' > "$T/bin/pgrep"
 chmod +x "$T"/bin/*
 
 fails=0
 reset() {
-  rm -rf "${T:?}/Volumes" "${T:?}/busy"; mkdir "$T/Volumes"; : > "$T/calls"
-  echo ntfs > "$T/fs"; echo "Local Disk" > "$T/label"; echo 0 > "$T/probe"; echo 0 > "$T/code"
+  [[ -s $T/pid ]] && kill "$(cat "$T/pid")" 2>/dev/null
+  rm -rf "${T:?}/Volumes" "${T:?}/busy" "${T:?}/nomount" "${T:?}/pid" "${T:?}/error"; mkdir "$T/Volumes"; : > "$T/calls"
+  echo ntfs > "$T/fs"; echo "Local Disk" > "$T/label"
   echo "/dev/disk1s4 on /Volumes/x (ntfs, local, read-only)" > "$T/mounts"
 }
 check() { if [[ "$2" == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fails=1; fi; }
 run() { bash "$T/helper" "$@"; }
 has() { if grep -q -- "$1" "$T/calls"; then echo yes; else echo no; fi; }
+serving() { if [[ -s $T/pid ]] && kill -0 "$(cat "$T/pid")" 2>/dev/null; then echo yes; else echo no; fi; }
 
-reset; check "mounts writable" "$(run rw 501 20 disk1s4)" "disk1s4 OK"
-check "refuses dirty journal" "$(has norecover)" yes
-check "never removes hibernation file" "$(has remove_hiberfile)" no
+reset; check "opens a drive" "$(run on 501 20 disk1s4)" "disk1s4 OK"
+check "server gets the disk and the user" "$(has '^pancake-ntfs serve /dev/rdisk1s4 501:20$')" yes
+check "mounted read-only" "$(has '^mount -t nfs -o ro,')" yes
 check "mount point uses label" "$(has '/Volumes/Local Disk$')" yes
-: > "$T/calls"; check "already writable" "$(run rw 501 20 disk1s4)" "disk1s4 OK"
-check "already writable is not remounted" "$(has unmount)" no
-touch "$T/busy"; check "busy writable drive" "$(run ro 501 20 disk1s4)" "disk1s4 FAIL busy"
+check "server keeps running" "$(serving)" yes
+: > "$T/calls"; check "already open" "$(run on 501 20 disk1s4)" "disk1s4 OK"
+check "already open is left alone" "$(has .)" no
+touch "$T/busy"; check "busy open drive" "$(run off 501 20 disk1s4)" "disk1s4 FAIL busy"
+check "busy drive keeps its server" "$(serving)" yes
 check "busy drive is not given to Apple's driver" "$(has 'diskutil mount')" no
-rm "$T/busy"; check "back to read-only" "$(run ro 501 20 disk1s4)" "disk1s4 OK"
+rm "$T/busy"; check "back to macOS" "$(run off 501 20 disk1s4)" "disk1s4 OK"
 check "unmounts the full path" "$(has '^umount .*/Volumes/Local Disk$')" yes
+check "server stopped" "$(serving)" no
 check "Apple driver restored" "$(has 'diskutil mount /dev/disk1s4')" yes
 check "mount folder removed" "$(ls "$T/Volumes")" ""
-reset; echo 14 > "$T/probe"; check "hibernated is refused" "$(run rw 501 20 disk1s4)" "disk1s4 FAIL 14"
-check "hibernated never mounts writable" "$(has '^ntfs-3g ')" no
-check "hibernated is restored read-only" "$(has 'diskutil mount /dev/disk1s4')" yes
-reset; echo 21 > "$T/code"; check "FUSE error reported" "$(run rw 501 20 disk1s4)" "disk1s4 FAIL 21"
+reset; echo "error: Operation not permitted (os error 1)" > "$T/error"
+check "denied access reported" "$(run on 501 20 disk1s4)" "disk1s4 FAIL denied"
+check "denied drive goes back to macOS" "$(has 'diskutil mount /dev/disk1s4')" yes
+reset; echo "error: damaged" > "$T/error"; check "driver error reported" "$(run on 501 20 disk1s4)" "disk1s4 FAIL server"
+reset; touch "$T/nomount"; check "mount error reported" "$(run on 501 20 disk1s4)" "disk1s4 FAIL mount"
 check "failed mount leaves no folder" "$(ls "$T/Volumes")" ""
-reset; touch "$T/busy"; check "busy drive" "$(run rw 501 20 disk1s4)" "disk1s4 FAIL busy"
-check "busy drive is not probed" "$(has probe)" no
-reset; echo apfs > "$T/fs"; check "APFS is refused" "$(run rw 501 20 disk1s4)" "disk1s4 FAIL notntfs"
+check "failed mount leaves no server" "$(serving)" no
+check "failed mount goes back to macOS" "$(has 'diskutil mount /dev/disk1s4')" yes
+reset; run on 501 20 disk1s4 >/dev/null; : > "$T/mounts"; old=$(cat "$T/pid")
+check "opens again after eject in Finder" "$(run on 501 20 disk1s4)" "disk1s4 OK"
+check "old server is gone" "$(kill -0 "$old" 2>/dev/null && echo alive)" ""
+reset; mkdir "$T/Volumes/Local Disk"; touch "$T/Volumes/Local Disk/file"; run on 501 20 disk1s4 >/dev/null
+check "a folder in use is not covered" "$(has '/Volumes/Local Disk-disk1s4$')" yes
+reset; touch "$T/busy"; check "busy drive" "$(run on 501 20 disk1s4)" "disk1s4 FAIL busy"
+check "busy drive is not opened" "$(has serve)" no
+reset; echo apfs > "$T/fs"; check "APFS is refused" "$(run on 501 20 disk1s4)" "disk1s4 FAIL notntfs"
 check "APFS is not unmounted" "$(has unmount)" no
-reset; check "bad device name" "$(run rw 501 20 'disk1s4;x')" "invalid FAIL device"
-reset; echo 'a,remove_hiberfile/..' > "$T/label"; run rw 501 20 disk1s4 >/dev/null
-check "label cannot add mount options" "$(has ',remove_hiberfile')" no
+reset; echo ufsd_NTFS > "$T/fs"; check "opens a drive that Paragon knows" "$(run on 501 20 disk1s4)" "disk1s4 OK"
+reset; check "bad device name" "$(run on 501 20 'disk1s4;x')" "invalid FAIL device"
+reset; echo '../../x' > "$T/label"; run on 501 20 disk1s4 >/dev/null
+check "label cannot leave the folder" "$(has "$T/Volumes/NTFS-disk1s4\$")" yes
+reset
 exit $fails
