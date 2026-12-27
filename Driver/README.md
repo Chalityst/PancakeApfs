@@ -1,25 +1,26 @@
 # pancake-ntfs
 
-PancakeApfs's own NTFS engine, written from scratch in Rust. The app uses it to read drives.
+PancakeApfs's own NTFS engine, written from scratch in Rust. The app uses it to read and change drives.
 
 ## Plan
 
 1. **Read** files and folders. Done.
 2. **Connect to macOS** through its built-in NFS client, read-only. Done, and used by the app. Not tested on real drives yet. No kernel extension, macFUSE or Apple developer account.
-3. **Write**, on test images only. Changing, resizing, creating, deleting, renaming and moving files work, also through the macOS connection (`serve IMAGE UID:GID write`). Not finished until Windows `chkdsk` finds no errors after every test.
-4. **Write in the app**, on real drives. Before that: tell the Windows change journal about changes, and write in whole sectors, which real disks need.
+3. **Write.** Changing, resizing, creating, deleting, renaming and moving files work, also through the macOS connection (`serve IMAGE UID:GID write`). Windows `chkdsk` finds no errors after the tests.
+4. **Write in the app.** Works on virtual disks, through the same raw devices that real drives have. Not tested on real drives yet.
 
 ## Rules
 
 - Never write to a volume that is hibernated or was not closed cleanly.
 - Mark the volume for checking before the first change. Remove the mark only when everything is on the disk.
-- Refuse to write to real disks. Only image files are allowed for now.
+- Open a disk for writing only with an exclusive lock, so that it is never mounted by macOS at the same time.
+- Give the Windows change journal a new identity before the first change. Backup and search programs then look at the whole drive again instead of missing changes.
 - Give an error for anything not understood. Never return guessed data.
 - A damaged volume must not crash the engine.
 
 ## Not supported yet
 
-Writing to compressed, sparse or very fragmented files, encrypted files, CompactOS files, links and junctions.
+Writing to compressed, sparse or very fragmented files, deleting files that have an object ID (some files that shortcuts point to), encrypted files, CompactOS files, links and junctions.
 
 ## Try it
 

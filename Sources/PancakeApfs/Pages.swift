@@ -95,11 +95,11 @@ struct DriverPage: View {
                 Hairline()
                 row("Reading", "Files and folders, through the NFS support in macOS.", hasDriver, yes: "Works", no: "Not available")
                 Hairline()
-                row("Writing", "Stays off until Windows finds no errors after every test.", false, yes: "", no: "Not ready yet")
+                row("Writing", "New. Off until you allow it for a drive. Windows found no errors on the test disks.", hasDriver, yes: "Early version", no: "Not available")
             }
             CardHeading("Not Supported Yet")
             Card {
-                CardText("BitLocker drives, encrypted files, links, and files compressed with CompactOS.")
+                CardText("BitLocker drives, encrypted files, links, and files compressed with CompactOS. Compressed, sparse and very fragmented files can be read but not changed.")
             }
         }
     }

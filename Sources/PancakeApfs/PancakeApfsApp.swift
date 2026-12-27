@@ -17,13 +17,13 @@ struct PancakeApfsApp: App {
 @MainActor
 final class DriveModel: ObservableObject {
     @Published var drives: [Drive] = []
-    /// Drives whose switch was changed but not applied yet.
-    @Published var changed: Set<String> = []
+    /// What was chosen for a drive but not applied yet.
+    @Published var changed: [String: Access] = [:]
     @Published var busy = false
     @Published var message: String?
     @Published var hasDriver = DriveService.hasDriver
 
-    var pending: [Drive] { drives.filter { changed.contains($0.id) } }
+    var pending: [Drive] { drives.filter { changed[$0.id] != nil } }
     var open: [Drive] { drives.filter(\.isOpen) }
 
     var summary: String {
@@ -32,12 +32,10 @@ final class DriveModel: ObservableObject {
         return open.isEmpty ? "None open" : "\(open.count) open"
     }
 
-    func wantsOpen(_ drive: Drive) -> Bool {
-        drive.isOpen != changed.contains(drive.id)
-    }
+    func wanted(_ drive: Drive) -> Access { changed[drive.id] ?? drive.access }
 
-    func setWanted(_ wanted: Bool, for drive: Drive) {
-        if wanted == drive.isOpen { changed.remove(drive.id) } else { changed.insert(drive.id) }
+    func setWanted(_ access: Access, for drive: Drive) {
+        changed[drive.id] = access == drive.access ? nil : access
     }
 
     func refresh() async {
@@ -48,29 +46,30 @@ final class DriveModel: ObservableObject {
     }
 
     func applyPending() async {
-        let drives = pending
-        await change(on: drives.filter { !$0.isOpen }, off: drives.filter(\.isOpen))
+        await change(pending.map { ($0, wanted($0)) })
     }
 
     func closeAll() async {
-        await change(on: [], off: open)
+        await change(open.map { ($0, .closed) })
     }
 
-    private func change(on: [Drive], off: [Drive]) async {
-        guard !busy, !(on.isEmpty && off.isEmpty) else { return }
+    private func change(_ list: [(Drive, Access)]) async {
+        guard !busy, !list.isEmpty else { return }
         busy = true
         do {
             let failures = try await Task.detached { () throws -> [String] in
                 var failures: [String] = []
-                if !off.isEmpty { failures += try DriveService.setOpen(false, drives: off) }
-                if !on.isEmpty { failures += try DriveService.setOpen(true, drives: on) }
+                for access in [Access.closed, .readOnly, .writable] {
+                    let drives = list.filter { $0.1 == access }.map(\.0)
+                    if !drives.isEmpty { failures += try DriveService.setAccess(access, drives: drives) }
+                }
                 return failures
             }.value
             if !failures.isEmpty { message = failures.joined(separator: "\n\n") }
         } catch {
             message = error.localizedDescription
         }
-        changed = []
+        changed = [:]
         await reload()
         busy = false
     }
@@ -79,7 +78,7 @@ final class DriveModel: ObservableObject {
         hasDriver = DriveService.hasDriver
         do {
             drives = try await Task.detached { try DriveService.listDrives() }.value
-            changed.formIntersection(drives.map(\.id))
+            changed = changed.filter { id, access in drives.contains { $0.id == id && $0.access != access } }
         } catch {
             message = error.localizedDescription
         }

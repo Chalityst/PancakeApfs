@@ -3,7 +3,7 @@
 # Uses root for the helper only if that needs no password.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-T=$(mktemp -d); T=$(cd "$T" && pwd -P); M=$T/dmg; DISK=; APP_PID=
+T=$(mktemp -d "${TMPDIR:-/tmp}/pancake.XXXXXX"); T=$(cd "$T" && pwd -P); M=$T/dmg; DISK=; APP_PID=
 mkdir "$M" "$T/Volumes"
 ROOT=(); if sudo -n true 2>/dev/null; then ROOT=(sudo -n); fi
 fail() { echo "FAIL $*"; exit 1; }
@@ -58,6 +58,32 @@ echo "ok   $(wc -l <"$T/got" | tr -d ' ') files identical"
 ! pgrep -f "pancake-ntfs serve /dev/r$DEV " >/dev/null || fail "driver still running"
 [[ $before == "$(shasum -a 256 <"$T/disk.img")" ]] || fail "disk changed"
 echo "ok   drive closed, disk unchanged"
+
+[[ $(helper write) == "$DEV FAIL protected" ]] || { cat "$T/log"; fail "a write-protected disk was not refused"; }
+hdiutil detach -quiet "$DISK"
+DISK=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage "$T/disk.img" | awk 'NR==1{print $1}')
+DEV=${DISK#/dev/}s1
+sleep 1
+[[ $(helper write) == "$DEV OK" ]] || { cat "$T/log"; fail "drive did not open for changes"; }
+"$BIN/PancakeApfs" --list | grep -qE "^$DEV\|[^|]*\|.*\|PancakeApfs, changes allowed$" || fail "app does not see that changes are allowed"
+V=$(echo "$T"/Volumes/*)
+mkdir "$V/new"; cp "$BIN/pancake-ntfs" "$V/new/copy"; echo changed >"$V/small.txt"; rm "$V/empty"
+[[ $(helper on) == "$DEV OK" ]] || { cat "$T/log"; fail "did not go back to read-only"; }
+V=$(echo "$T"/Volumes/*)
+cmp "$BIN/pancake-ntfs" "$V/new/copy" && [[ $(cat "$V/small.txt") == changed && ! -e "$V/empty" ]] || fail "changes are wrong"
+if (: >"$V/no") 2>/dev/null; then fail "wrote to a read-only drive"; fi
+[[ $(helper write) == "$DEV OK" ]] || { cat "$T/log"; fail "did not allow changes again"; }
+echo last >"$(echo "$T"/Volumes/*)/last"
+# Like Eject in Finder. The driver must notice and let go of the disk.
+diskutil unmount "$(echo "$T"/Volumes/*)" >/dev/null || ${ROOT[@]+"${ROOT[@]}"} umount "$(echo "$T"/Volumes/*)"
+for _ in $(seq 60); do pgrep -f "pancake-ntfs serve /dev/r$DEV " >/dev/null || break; sleep 0.1; done
+! pgrep -f "pancake-ntfs serve /dev/r$DEV " >/dev/null || fail "driver keeps an ejected disk"
+hdiutil detach -quiet "$DISK"; DISK=
+dd if="$T/disk.img" of="$T/volume.img" bs=1048576 skip=1 2>/dev/null
+python3 Driver/tests-real/check-image.py "$T/volume.img"
+"$BIN/pancake-ntfs" info "$T/volume.img" | grep -q 'dirty: false' || fail "still marked for checking"
+[[ $("$BIN/pancake-ntfs" cat "$T/volume.img" last) == last ]] || fail "last change is missing"
+echo "ok   changes reach the disk, and it is clean after ejecting"
 
 "$BIN/PancakeApfs" & APP_PID=$!
 sleep 5

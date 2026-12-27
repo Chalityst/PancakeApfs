@@ -21,6 +21,8 @@ jobs:
           MTIME: 1600000000
       - run: bash Driver/tests-real/macos-write.sh Driver/target/release/pancake-ntfs "$RUNNER_TEMP/test.img" "$RUNNER_TEMP/changed.img"
       - run: python3 Driver/tests-real/check-image.py "$RUNNER_TEMP/changed.img"
+      - run: DISK=4096 bash Driver/tests-real/macos-write.sh Driver/target/release/pancake-ntfs "$RUNNER_TEMP/test.img" "$RUNNER_TEMP/disk.img"
+      - run: python3 Driver/tests-real/check-image.py "$RUNNER_TEMP/disk.img"
   linux:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -70,8 +72,9 @@ jobs:
       - run: cd Driver && cargo build --release
       - run: |
           mkdir out
-          bash Driver/tests-real/macos-write.sh Driver/target/release/pancake-ntfs "disk/disk.vhd@$(cat disk/offset)" out/disk.vhd
+          DISK=512 bash Driver/tests-real/macos-write.sh Driver/target/release/pancake-ntfs "disk/disk.vhd@$(cat disk/offset)" out/disk.vhd
           mv out/disk.vhd.sums out/sums
+          cp disk/journal out/journal
       - uses: actions/upload-artifact@v7
         with: { name: disk-2, path: out, retention-days: 1 }
   mount-3-windows:

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tests pancake-helper.sh against fake disk tools. Touches no real disk.
 cd "$(dirname "$0")" || exit 1
-T=$(mktemp -d) || exit 1
+T=$(mktemp -d "${TMPDIR:-/tmp}/pancake.XXXXXX") || exit 1
 export T
 trap 'pkill -f "$T/bin/pancake-ntfs"; rm -rf "${T:?}"' EXIT
 mkdir "$T/bin" "$T/Volumes"
@@ -39,7 +39,8 @@ cat > "$T/bin/mount" <<'X'
 #!/bin/bash
 if [[ $# -eq 0 ]]; then cat "$T/mounts"; exit; fi
 echo "mount $*" >> "$T/calls"; [[ -e $T/nomount ]] && exit 1
-echo "$5 on $6 (nfs, read-only)" > "$T/mounts"
+case $4 in ro,*) kind="nfs, read-only" ;; *) kind=nfs ;; esac
+echo "$5 on $6 ($kind)" > "$T/mounts"
 X
 printf '#!/bin/bash\n[[ -s $T/pid ]] && kill -0 "$(cat "$T/pid")" 2>/dev/null && cat "$T/pid"\n' > "$T/bin/pgrep"
 chmod +x "$T"/bin/*
@@ -82,6 +83,25 @@ check "failed mount goes back to macOS" "$(has 'diskutil mount /dev/disk1s4')" y
 reset; run on 501 20 disk1s4 >/dev/null; : > "$T/mounts"; old=$(cat "$T/pid")
 check "opens again after eject in Finder" "$(run on 501 20 disk1s4)" "disk1s4 OK"
 check "old server is gone" "$(kill -0 "$old" 2>/dev/null && echo alive)" ""
+reset; check "opens a drive for changes" "$(run write 501 20 disk1s4)" "disk1s4 OK"
+check "server may write" "$(has '^pancake-ntfs serve /dev/rdisk1s4 501:20 write$')" yes
+check "mounted for changes" "$(has '^mount -t nfs -o rw,')" yes
+: > "$T/calls"; check "already open for changes" "$(run write 501 20 disk1s4)" "disk1s4 OK"
+check "already open for changes is left alone" "$(has .)" no
+touch "$T/busy"; check "a drive in use stays writable" "$(run on 501 20 disk1s4)" "disk1s4 FAIL busy"
+check "and keeps its server" "$(serving)" yes; rm "$T/busy"
+check "back to read-only" "$(run on 501 20 disk1s4)" "disk1s4 OK"
+check "mounted read-only again" "$(has '^mount -t nfs -o ro,')" yes
+: > "$T/calls"; check "from read-only to changes" "$(run write 501 20 disk1s4)" "disk1s4 OK"
+check "unmounted first" "$(has '^umount ')" yes
+check "closes a changed drive" "$(run off 501 20 disk1s4)" "disk1s4 OK"
+check "its server stopped" "$(serving)" no
+for pair in "unclean:the volume needs to be checked by Windows" "unclean:Windows did not close the volume cleanly" \
+    "hibernated:Windows is hibernated" "protected:the disk is write-protected" "busy:the disk is in use"; do
+  reset; echo "error: ${pair#*:}" > "$T/error"
+  check "reported: ${pair#*:}" "$(run write 501 20 disk1s4)" "disk1s4 FAIL ${pair%%:*}"
+  check "and given back to macOS" "$(has 'diskutil mount /dev/disk1s4')" yes
+done
 reset; mkdir "$T/Volumes/Local Disk"; touch "$T/Volumes/Local Disk/file"; run on 501 20 disk1s4 >/dev/null
 check "a folder in use is not covered" "$(has '/Volumes/Local Disk-disk1s4$')" yes
 reset; touch "$T/busy"; check "busy drive" "$(run on 501 20 disk1s4)" "disk1s4 FAIL busy"

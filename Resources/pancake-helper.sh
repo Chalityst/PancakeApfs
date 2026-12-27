@@ -1,6 +1,7 @@
 #!/bin/bash
-# Runs as root. Usage: pancake-helper.sh on|off UID GID diskXsY [diskXsY ...]
-# "on" opens drives with PancakeApfs's own driver, read-only. "off" gives them back to macOS.
+# Runs as root. Usage: pancake-helper.sh on|write|off UID GID diskXsY [diskXsY ...]
+# "on" opens drives with PancakeApfs's own driver, read-only. "write" also lets them be changed.
+# "off" gives them back to macOS.
 # Prints one line per drive: "diskXsY OK" or "diskXsY FAIL <reason>".
 
 DISKUTIL=/usr/sbin/diskutil
@@ -15,7 +16,7 @@ DRIVER="$(cd "$(dirname "$0")/../MacOS" 2>/dev/null && pwd)/pancake-ntfs"
 [[ $# -ge 4 ]] || exit 64
 MODE=$1; OWNER=$2; GROUP=$3
 shift 3
-[[ $MODE == on || $MODE == off ]] || exit 64
+[[ $MODE == on || $MODE == write || $MODE == off ]] || exit 64
 [[ $OWNER =~ ^[0-9]+$ && $GROUP =~ ^[0-9]+$ ]] || exit 64
 
 info() { "$DISKUTIL" info -plist "/dev/$1" | "$PLUTIL" -extract "$2" raw -o - - 2>/dev/null; }
@@ -27,16 +28,48 @@ stop_server() {
   local pid i
   for pid in $("$PGREP" -f "pancake-ntfs serve /dev/r$1 "); do
     kill "$pid" 2>/dev/null
-    for ((i = 0; i < 50; i++)); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    # It may still have to finish writing, and must never be cut off.
+    for ((i = 0; i < 300; i++)); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
   done
 }
 
 give_up() { stop_server "$1"; restore "$1"; echo "$1 FAIL $2"; }
 
+# Why the driver did not start, from what it said.
+reason() {
+  case "$(cat "$1")" in
+    *'not permitted'*) echo denied ;;
+    *'needs to be checked'*|*'did not close the volume cleanly'*) echo unclean ;;
+    *'is hibernated'*) echo hibernated ;;
+    *'write-protected'*) echo protected ;;
+    *'in use'*) echo busy ;;
+    *) echo server ;;
+  esac
+}
+
+close_own() {
+  local line point
+  line=$(own_line "$1")
+  [[ -n $line ]] || return 0
+  point=${line#"localhost:/$1 on "}
+  point=${point% (*}
+  "$UMOUNT" "$point" >>"$LOG" 2>&1 || return 1
+  rmdir "$point" 2>/dev/null
+  return 0
+}
+
 turn_on() {
-  local dev=$1 name point out pid port i
+  local dev=$1 name point out pid port i line now=write words=() options=ro
   [[ -x $DRIVER ]] || { echo "$dev FAIL driver"; return; }
-  if own_line "$dev" >/dev/null; then echo "$dev OK"; return; fi
+  line=$(own_line "$dev")
+  if [[ -n $line ]]; then
+    case "${line##* (}" in *read-only*) now=on ;; esac
+    [[ $now == "$MODE" ]] && { echo "$dev OK"; return; }
+    close_own "$dev" || { echo "$dev FAIL busy"; return; }
+    stop_server "$dev"
+  fi
+  # Lost answers are waited for longer when that could mean lost data.
+  [[ $MODE == write ]] && { words=(write); options="rw,wsize=131072,timeo=300"; }
   # The second name is used when Paragon's driver is installed.
   case "$(info "$dev" FilesystemType)" in ntfs|ufsd_NTFS) ;; *) echo "$dev FAIL notntfs"; return ;; esac
 
@@ -50,7 +83,7 @@ turn_on() {
 
   # The server opens the disk as root, then continues as the user.
   out=$(mktemp) || { give_up "$dev" server; return; }
-  nohup "$DRIVER" serve "/dev/r$dev" "$OWNER:$GROUP" </dev/null >"$out" 2>&1 &
+  nohup "$DRIVER" serve "/dev/r$dev" "$OWNER:$GROUP" ${words[@]+"${words[@]}"} </dev/null >"$out" 2>&1 &
   pid=$!
   disown "$pid" # no message when it is stopped
   for ((i = 0; i < 300; i++)); do
@@ -61,7 +94,7 @@ turn_on() {
   done
   cat "$out" >>"$LOG"
   if [[ -z $port ]]; then
-    if grep -q 'not permitted' "$out"; then i=denied; else i=server; fi
+    i=$(reason "$out")
     rm -f "$out"; give_up "$dev" "$i"; return
   fi
   rm -f "$out"
@@ -71,7 +104,7 @@ turn_on() {
   [[ -e $point ]] && point="$VOLUMES/$name-$dev"
   rmdir "$point" 2>/dev/null
   mkdir "$point" 2>>"$LOG" || { give_up "$dev" mountpoint; return; }
-  if ! "$MOUNT" -t nfs -o "ro,vers=3,tcp,port=$port,mountport=$port,soft,locallocks,noresvport,rsize=131072,nosuid,nodev" \
+  if ! "$MOUNT" -t nfs -o "$options,vers=3,tcp,port=$port,mountport=$port,soft,locallocks,noresvport,rsize=131072,nosuid,nodev" \
       "localhost:/$dev" "$point" >>"$LOG" 2>&1; then
     rmdir "$point" 2>/dev/null
     give_up "$dev" mount; return
@@ -80,13 +113,9 @@ turn_on() {
 }
 
 turn_off() {
-  local dev=$1 line point
-  line=$(own_line "$dev")
-  if [[ -n $line ]]; then
-    point=${line#"localhost:/$dev on "}
-    point=${point% (*}
-    "$UMOUNT" "$point" >>"$LOG" 2>&1 || { echo "$dev FAIL busy"; return; }
-    rmdir "$point" 2>/dev/null
+  local dev=$1
+  if own_line "$dev" >/dev/null; then
+    close_own "$dev" || { echo "$dev FAIL busy"; return; }
   elif apple_line "$dev" >/dev/null; then
     echo "$dev OK"; return
   fi
@@ -96,6 +125,6 @@ turn_off() {
 
 for dev in "$@"; do
   [[ $dev =~ ^disk[0-9]+s[0-9]+$ ]] || { echo "invalid FAIL device"; continue; }
-  if [[ $MODE == on ]]; then turn_on "$dev"; else turn_off "$dev"; fi
+  if [[ $MODE == off ]]; then turn_off "$dev"; else turn_on "$dev"; fi
 done
 exit 0

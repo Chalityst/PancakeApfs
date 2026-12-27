@@ -26,6 +26,8 @@ pub struct Writer {
     mirrored: u64,
     /// Where the file system keeps its own data: first cluster and the one after the last, sorted.
     pub(crate) system: Vec<(u64, u64)>,
+    /// The change journal, if Windows keeps one here and has not been told yet that it misses changes.
+    journal: Option<Journal>,
     marked: bool,
     pub(crate) broken: bool,
 }
@@ -46,13 +48,17 @@ impl Writer {
         if !log_is_clean(&volume)? {
             return Err(Error::Refused("Windows did not close the volume cleanly"));
         }
+        if volume.device.disk_size()?.map_or(false, |size| volume.size() > size) {
+            return Err(Error::Corrupt("the volume is larger than its disk"));
+        }
         let mirror = volume.file(MFT_MIRROR)?;
         let mirrored = mirror.size() / volume.record_size as u64;
         if mirrored < 4 {
             return Err(Error::Corrupt("the copy of the file table's start is too short"));
         }
         let system = system_clusters(&volume)?;
-        let writer = Writer { volume, mirrored, system, marked: false, broken: false };
+        let journal = find_journal(&volume)?;
+        let writer = Writer { volume, mirrored, system, journal, marked: false, broken: false };
         for (first, end) in &writer.system {
             if !writer.is_used(*first, end - first)? {
                 return Err(Error::Refused("space that the file system uses is marked as free"));
@@ -480,6 +486,10 @@ impl Writer {
             self.volume.device.sync()?;
             self.marked = true;
         }
+        if let Some(journal) = &self.journal {
+            self.restart_journal(journal)?;
+            self.journal = None;
+        }
         work(self)?;
         self.broken = false;
         Ok(())
@@ -494,15 +504,22 @@ impl Writer {
         self.store(VOLUME, raw)
     }
 
+    /// Gives the change journal a new identity, and says that nothing before this moment is valid. Programs that
+    /// follow the journal, such as backup and search, then look at the whole volume again. They would otherwise
+    /// miss what changes here, because it is not listed.
+    fn restart_journal(&self, journal: &Journal) -> Result<()> {
+        let mut raw = self.load(journal.record)?;
+        let (start, _) = locate_named(&raw, DATA, JOURNAL_STATE)?.ok_or(Error::Corrupt("the change journal moved"))?;
+        let value = start + u16_at(&raw, start + 20)? as usize;
+        let identity = windows_time().max(u64_at(&raw, value + 16)?.saturating_add(1));
+        put(&mut raw, value + 16, &identity.to_le_bytes())?;
+        put(&mut raw, value + 24, &journal.end.to_le_bytes())?;
+        self.store(journal.record, raw)
+    }
+
     /// A record with its sector markers undone.
     pub(crate) fn load(&self, number: u64) -> Result<Vec<u8>> {
-        let size = self.volume.record_size;
-        let mut raw = self.volume.read(&self.volume.mft, number * size as u64, size)?;
-        if raw.len() != size {
-            return Err(Error::Corrupt("record is outside the MFT"));
-        }
-        fix_up(&mut raw, b"FILE")?;
-        Ok(raw)
+        self.volume.raw_record(number)
     }
 
     pub(crate) fn store(&self, number: u64, mut raw: Vec<u8>) -> Result<()> {
@@ -540,6 +557,39 @@ pub(crate) struct IndexPlace {
     folder: u64,
     block: Option<(u64, usize)>,
     at: usize,
+}
+
+/// Windows' list of what changed on the volume.
+struct Journal {
+    /// The record that holds its state.
+    record: u64,
+    /// The position where the next change would be listed.
+    end: u64,
+}
+
+const JOURNAL_STATE: &str = "$Max";
+
+fn find_journal(volume: &Volume) -> Result<Option<Journal>> {
+    let extend = match volume.file(EXTEND) {
+        Ok(folder) if folder.is_directory => folder,
+        _ => return Ok(None), // very old or very simple volumes
+    };
+    let entries = volume.list(&extend)?;
+    let Some(entry) = entries.iter().find(|e| volume.fold(&e.name) == volume.fold("$UsnJrnl")) else {
+        return Ok(None);
+    };
+    let file = volume.file(entry.reference)?;
+    let changes = file.attribute(DATA, "$J").ok_or(Error::Unsupported("this kind of change journal"))?;
+    let end = volume.attribute_size(changes);
+    for record in volume.records_of(entry.reference)? {
+        let raw = volume.raw_record(record)?;
+        if let Some((start, _)) = locate_named(&raw, DATA, JOURNAL_STATE)? {
+            if raw[start + 8] == 0 && u32_at(&raw, start + 16)? >= 32 {
+                return Ok(Some(Journal { record, end }));
+            }
+        }
+    }
+    Err(Error::Unsupported("this kind of change journal"))
 }
 
 struct Pieces<'a> {

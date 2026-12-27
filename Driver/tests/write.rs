@@ -53,7 +53,7 @@ impl Image {
         Volume::open(Device::open(self.path(), 0).unwrap()).unwrap()
     }
     fn writer(&self) -> Result<Writer, Error> {
-        Writer::open(Device::open_image_for_writing(self.path(), 0)?)
+        Writer::open(Device::open_for_writing(self.path(), 0)?)
     }
     fn files(&self) -> Files {
         fn walk(volume: &Volume, reference: u64, path: &str, files: &mut Files) {
@@ -282,7 +282,7 @@ fn unsafe_volumes_are_refused() {
     assert!(image.refused());
 
     #[cfg(unix)]
-    assert!(matches!(Device::open_image_for_writing("/dev/null", 0), Err(Error::Refused(_))));
+    assert!(matches!(Device::open_for_writing("/dev/null", 0), Err(Error::Refused(_))));
 }
 
 #[test]
@@ -611,4 +611,31 @@ fn neighbours_can_be_deleted_and_old_references_stop_working() {
             check_space(&image);
         }
     }
+}
+
+/// The state of the change journal: its identity, and the first position that is valid.
+fn journal_state(image: &Image) -> (usize, usize) {
+    let raw = std::fs::read(&image.0).unwrap();
+    let max: Vec<u8> = "$Max".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let name = raw.windows(8).position(|part| part == max).unwrap();
+    let start = name - 24;
+    let value = start + number_at(&raw, start + 20, 2);
+    (number_at(&raw, value + 16, 8), number_at(&raw, value + 24, 8))
+}
+
+#[test]
+fn followers_of_the_change_journal_are_told_to_start_again() {
+    let image = Image::new("followers");
+    let before = journal_state(&image);
+    // Opening alone changes nothing.
+    image.writer().unwrap().finish().unwrap();
+    assert_eq!(journal_state(&image), before);
+    let mut writer = image.writer().unwrap();
+    writer.create(ROOT, "new", false).unwrap();
+    let after = journal_state(&image);
+    assert!(after.0 > before.0);
+    assert_eq!(after.1, 100 * 4096 + 640);
+    writer.create(ROOT, "newer", false).unwrap();
+    writer.finish().unwrap();
+    assert_eq!(journal_state(&image), after, "once is enough");
 }

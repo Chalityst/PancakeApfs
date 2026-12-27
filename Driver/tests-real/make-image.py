@@ -191,6 +191,14 @@ add({
     'many': {f'file with a long name {i}.txt': f'file {i}\n'.encode() for i in range(3000)},
 }, 5, 5, '.', '')
 
+# The change journal: its start has already been dropped, and one cluster is left.
+journal, number = number, number + 1
+lcn = allocate(1)
+record(journal, times(1600000000) + resident(0x30, file_name(11, '$UsnJrnl', False))
+       + mapped(0x80, [(None, 100), (lcn, 1)], 100 * CLUSTER + 640, '$J')
+       + resident(0x80, struct.pack('<4Q', 1 << 25, 1 << 22, BASE_TIME + 5, 100 * CLUSTER), '$Max'))
+record(11, times(1600000000) + index([(journal | 1 << 48, file_name(11, '$UsnJrnl', False))]), folder=True)
+
 record(3, resident(0x60, 'Pancake'.encode('utf-16le')) + resident(0x70, struct.pack('<QBBH', 0, 3, 1, 0)))
 # The capital form of every character that has one.
 record(10, store(0x80, struct.pack('<65536H', *map(upper, range(65536)))))

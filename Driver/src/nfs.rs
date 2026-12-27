@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -45,6 +45,14 @@ pub struct Server {
     // Changes have it to themselves, so nothing in here can be out of date.
     view: RwLock<View>,
     mounted: AtomicBool,
+    /// How many more times to look whether the volume is still mounted. Set when a connection ends.
+    looks: AtomicU32,
+    /// The volume has been used, so it is or was mounted.
+    used: AtomicBool,
+    /// It was missing the last time.
+    missing: AtomicBool,
+    /// How the list of mounted volumes names this one, if the server should end once it is not there.
+    share: Option<String>,
 }
 
 enum Store {
@@ -112,14 +120,44 @@ impl Server {
         let (free, files, folders) = Default::default();
         let view = View { store, secret, changed: None, uid, gid, free, root: ROOT, files, folders };
         view.free()?;
-        Ok(Server { view: RwLock::new(view), mounted: AtomicBool::new(false) })
+        Ok(Server { view: RwLock::new(view), mounted: AtomicBool::new(false), looks: AtomicU32::new(0), used: AtomicBool::new(false), missing: AtomicBool::new(false), share: None })
+    }
+
+    /// Ends the server after an unmount, such as Eject in Finder, so that the disk is free for macOS again.
+    pub fn end_after_unmount(&mut self, disk: &str) {
+        self.share = Some(format!("localhost:/{disk} on "));
+    }
+
+    /// macOS does not say that it unmounts, but its connection ends. That has other reasons too, so this looks.
+    fn is_gone(&self) -> bool {
+        let Some(share) = &self.share else { return false };
+        let looks = self.looks.load(Ordering::Relaxed);
+        if looks == 0 {
+            return false;
+        }
+        let list = std::process::Command::new("/sbin/mount").stdin(std::process::Stdio::null()).output();
+        match list {
+            Ok(list) if list.status.success() => {
+                let there = String::from_utf8_lossy(&list.stdout).lines().any(|line| line.starts_with(share.as_str()));
+                if there {
+                    // A new connection may have ended meanwhile, and that counts from the start.
+                    let _ = self.looks.compare_exchange(looks, looks - 1, Ordering::Relaxed, Ordering::Relaxed);
+                }
+                // macOS already uses the volume just before it is in the list, so look twice.
+                let missing = !there && self.used.load(Ordering::Relaxed);
+                self.missing.swap(missing, Ordering::Relaxed) && missing
+            }
+            _ => false,
+        }
     }
 
     /// Marks the volume as clean when nothing has changed for a while, and before the process is stopped.
     fn keep(&self) {
+        let mut round = 0u32;
         loop {
             std::thread::sleep(Duration::from_millis(100));
-            let stop = STOP.load(Ordering::Relaxed);
+            round = round.wrapping_add(1);
+            let stop = STOP.load(Ordering::Relaxed) || round % 10 == 0 && self.is_gone();
             let due = |view: &View| view.changed.map_or(false, |at| stop || at.elapsed() >= QUIET);
             if due(&self.view.read().unwrap_or_else(PoisonError::into_inner)) {
                 self.settle();
@@ -157,6 +195,7 @@ impl Server {
             std::thread::Builder::new().spawn(move || {
                 // An error here only means that this client went away or sent nonsense.
                 let _ = server.connection(stream);
+                server.looks.store(5, Ordering::Relaxed);
             })?;
         }
         Ok(())
@@ -268,6 +307,9 @@ impl Server {
     }
 
     fn nfs(&self, procedure: u32, args: &mut Args) -> Option<Reply> {
+        if procedure != 0 {
+            self.used.store(true, Ordering::Relaxed);
+        }
         if matches!(procedure, 2 | 7..=15 | 21) {
             return Some(self.view.write().unwrap_or_else(PoisonError::into_inner).change(procedure, args));
         }

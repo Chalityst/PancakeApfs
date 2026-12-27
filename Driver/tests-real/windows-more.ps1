@@ -58,6 +58,17 @@ function Add-Folders {
     1..1500 | ForEach-Object { [IO.File]::WriteAllText("$p\many\file with a long name $_.txt", "file $_") }
     1..100 | ForEach-Object { [IO.File]::WriteAllBytes("$p\quiet\$_", (New-Bytes 9000)) }
     [IO.File]::WriteAllBytes("$p\large.bin", (New-Bytes 5000000))
+    # The list of changes that Windows keeps on most real drives.
+    fsutil usn createjournal m=33554432 a=4194304 $p | Out-Null
+    if ($LASTEXITCODE) { throw 'no change journal' }
+    [IO.File]::WriteAllText("$p\listed.txt", 'listed')
+}
+function Get-Journal {
+    $text = fsutil usn queryjournal $p
+    if ($LASTEXITCODE) { $text | Out-Host; throw 'the change journal is gone' }
+    $numbers = @($text | Select-String '0x([0-9a-f]+)' | ForEach-Object { [Convert]::ToUInt64($_.Matches[0].Groups[1].Value, 16) })
+    # The first four: identity, first position, next position, lowest valid position.
+    [pscustomobject]@{ Id = $numbers[0]; First = $numbers[1]; Next = $numbers[2]; Lowest = $numbers[3]; Text = $text }
 }
 
 if ($Mode -eq 'power') {
@@ -161,6 +172,8 @@ if ($Mode -eq 'make') {
     New-Item -ItemType Directory $Out -Force | Out-Null
     New-Disk "$Out\disk.vhd" 300 'fixed'
     Add-Folders
+    [IO.File]::WriteAllText("$Out\journal", (Get-Journal).Id)
+    (Get-Journal).Text
     [IO.File]::WriteAllText("$Out\offset", (Get-Partition -DriveLetter P).Offset)
     Dismount-Disk "$Out\disk.vhd"
 }
@@ -175,6 +188,14 @@ if ($Mode -eq 'check') {
     if ($want.Count -lt 700 -or $got.Count -ne $want.Count) { throw "$($got.Count) files, not $($want.Count)" }
     Compare-Sums $want $got
     if (@(Get-ChildItem "$p\many").Count -ne 1500) { throw 'files are missing in the other folder' }
+    $journal = Get-Journal; $journal.Text
+    if ($journal.Id -eq [uint64][IO.File]::ReadAllText("$Out\journal")) { throw 'the change journal does not show that changes are missing' }
+    if ($journal.Lowest -gt $journal.Next) { throw 'the change journal is wrong' }
+    [IO.File]::WriteAllText("$p\made by Windows.txt", 'x')
+    $read = fsutil usn readjournal $p startusn=$($journal.Lowest) | Out-String
+    if ($LASTEXITCODE -or $read -notmatch 'made by Windows') { throw 'Windows does not continue the change journal' }
+    Test-Volume 'after Windows went on'
+    'ok   the change journal has a new identity and Windows continues it'
     Dismount-Disk "$Out\disk.vhd"
     "ok   chkdsk accepts what macOS changed through a mount, and all $($want.Count) files are right"
 }

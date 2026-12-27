@@ -1,19 +1,39 @@
 #!/bin/bash
 # Changes a copy of an NTFS image through macOS's own NFS client, does the same in a normal folder, and compares.
 # Usage: macos-write.sh BIN IMAGE[@OFFSET] [KEEP]   (KEEP: where to leave the changed image, and KEEP.sums)
+# With DISK=512 or DISK=4096 the copy is attached as a disk with sectors of that size, and the raw disk is changed.
 # Needs no root, kernel extension or macFUSE. The original image is only read.
 set -euo pipefail
 BIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); FILE=${2%@*}; OFFSET=${2#"$FILE"}
-T=$(cd "$(mktemp -d)" && pwd -P); M=$T/mount; W=$T/want; mkdir "$M" "$W"
-PID=
+T=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/pancake.XXXXXX")" && pwd -P); M=$T/mount; W=$T/want; mkdir "$M" "$W"
+PID=; NODE=
 fail() { echo "FAIL $*"; exit 1; }
 finish() {
   mount | grep -qF " on $M " && { umount "$M" || umount -f "$M"; }
   [[ -z $PID ]] || { kill "$PID"; wait "$PID"; } 2>/dev/null || true
+  [[ -z $NODE ]] || hdiutil detach -quiet "$NODE" || hdiutil detach -quiet -force "$NODE" || true
   rm -rf "$T"
 }
 trap finish EXIT
 cp "$FILE" "$T/image"; I=$T/image$OFFSET
+attach() { # only ever the disk that was just made from the copy
+  [[ -n ${DISK:-} ]] || return 0
+  hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage -blocksize "$DISK" "$T/image" >"$T/nodes"
+  NODE=$(awk 'NR==1{print $1}' "$T/nodes"); PART=$(awk 'END{print $1}' "$T/nodes")
+  [[ $NODE == /dev/disk[0-9]* && $PART == "$NODE"* ]] || fail "no disk"
+  I=/dev/r${PART#/dev/}
+}
+detach() { [[ -z $NODE ]] || { hdiutil detach -quiet "$NODE"; NODE=; }; }
+attach
+if [[ -n $NODE ]]; then
+  echo "     $I, sectors of $DISK"
+  if diskutil mount "$PART" >/dev/null 2>&1; then
+    if "$BIN" serve "$I" 1:1 write 2>"$T/log"; then fail "opened a mounted disk"; fi
+    grep -q 'in use' "$T/log" || { cat "$T/log"; fail "wrong message"; }
+    diskutil unmount "$PART" >/dev/null; echo "ok   a disk that macOS has mounted is refused"
+  fi
+  : >"$T/log"
+fi
 
 start() {
   : >"$T/port"
@@ -28,6 +48,11 @@ dirty() { "$BIN" info "$I" | grep -q 'dirty: true'; }
 same() { diff -r "$W" "$M/test" >"$T/diff" || { head -20 "$T/diff"; fail "$1"; }; echo "ok   $1"; }
 
 start
+if [[ -n $NODE ]]; then
+  if diskutil mount "$PART" >/dev/null 2>&1; then fail "macOS mounted a disk that is being changed"; fi
+  if "$BIN" info "$I" >/dev/null 2>&1; then fail "the disk was opened twice"; fi
+  echo "ok   nothing else can open the disk meanwhile"
+fi
 python3 -I - "$PORT" <<'P'
 import socket, struct, sys
 def call(proc, body, program=100003):
@@ -87,7 +112,7 @@ start; same "still the same after mounting again"
 echo y >"$W/last"; echo y >"$M/test/last"; stop
 if dirty; then fail "still marked after stopping"; fi; echo "ok   stopping marks the volume as clean"
 if [[ -n ${3:-} ]]; then
-  cp "$T/image" "$3"; (cd "$W"; find . -type f -print0 | xargs -0 shasum -a 256 | sed 's|  \./|  |') >"$3.sums"
+  detach; cp "$T/image" "$3"; attach; (cd "$W"; find . -type f -print0 | xargs -0 shasum -a 256 | sed 's|  \./|  |') >"$3.sums"
 fi
 start; echo z >"$W/last"; echo z >"$M/test/last"; sync; kill -9 "$PID"; wait "$PID" 2>/dev/null || true; PID=
 dirty || fail "an interrupted change is not marked"; echo "ok   an interrupted change leaves the volume marked for checking"

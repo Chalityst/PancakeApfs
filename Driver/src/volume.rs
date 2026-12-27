@@ -148,6 +148,32 @@ impl Volume {
         Record::parse(raw)
     }
 
+    /// A record with its sector markers undone.
+    pub(crate) fn raw_record(&self, number: u64) -> Result<Vec<u8>> {
+        let at = number.checked_mul(self.record_size as u64).ok_or(Error::Corrupt("bad record number"))?;
+        let mut raw = self.read(&self.mft, at, self.record_size)?;
+        if raw.len() != self.record_size {
+            return Err(Error::Corrupt("record is outside the MFT"));
+        }
+        fix_up(&mut raw, b"FILE")?;
+        Ok(raw)
+    }
+
+    /// The numbers of all records that a file uses, the main one first.
+    pub(crate) fn records_of(&self, reference: u64) -> Result<Vec<u64>> {
+        let number = reference & MFT_REF_MASK;
+        let mut all = vec![number];
+        if let Some(list) = self.record(number)?.attributes.iter().find(|a| a.kind == ATTRIBUTE_LIST) {
+            for entry in parse_list(&self.read_all(list, 1 << 20)?)? {
+                let other = entry.reference & MFT_REF_MASK;
+                if !all.contains(&other) {
+                    all.push(other);
+                }
+            }
+        }
+        Ok(all)
+    }
+
     /// Opens a file by its reference. A plain record number skips the reuse check.
     pub fn file(&self, reference: u64) -> Result<File> {
         let number = reference & MFT_REF_MASK;

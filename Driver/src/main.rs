@@ -56,8 +56,12 @@ fn run(args: &[String]) -> Outcome {
             let (uid, gid) = owner.unwrap_or("0:0").split_once(':').ok_or(USAGE)?;
             let server = if args.get(3).map_or(false, |mode| mode == "write") {
                 drop(volume);
-                let writer = Writer::open(Device::open_image_for_writing(image_path, offset)?)?;
-                nfs::Server::new_writable(writer, uid.parse()?, gid.parse()?)?
+                let writer = Writer::open(Device::open_for_writing(image_path, offset)?)?;
+                let mut server = nfs::Server::new_writable(writer, uid.parse()?, gid.parse()?)?;
+                if let Some(disk) = image_path.strip_prefix("/dev/r") {
+                    server.end_after_unmount(disk);
+                }
+                server
             } else {
                 nfs::Server::new(volume, uid.parse()?, gid.parse()?)?
             };
@@ -72,14 +76,14 @@ fn run(args: &[String]) -> Outcome {
             let at = args.get(3).ok_or(USAGE)?.parse()?;
             let mut data = Vec::new();
             std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut data)?;
-            let mut writer = Writer::open(Device::open_image_for_writing(image_path, offset)?)?;
+            let mut writer = Writer::open(Device::open_for_writing(image_path, offset)?)?;
             let reference = writer.volume().find_reference(path)?;
             writer.write(reference, at, &data)?;
             writer.finish()?;
         }
         ("edit", None) => {
             drop(volume);
-            let mut writer = Writer::open(Device::open_image_for_writing(image_path, offset)?)?;
+            let mut writer = Writer::open(Device::open_for_writing(image_path, offset)?)?;
             for line in std::io::stdin().lines() {
                 let line = line?;
                 edit(&mut writer, &line).map_err(|e| format!("{line}: {e}"))?;

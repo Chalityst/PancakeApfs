@@ -2,7 +2,7 @@
 
 A macOS app that opens Windows NTFS drives with its own driver. There is nothing else to install: no macFUSE and no kernel extension.
 
-> **Early version, read-only.** It cannot write to drives yet, and it has not been tested on real drives. macOS can already read most NTFS drives, so for now this is for trying the new driver.
+> **Early version.** Drives open as read-only unless you allow changes. Writing has been tested on virtual disks that Windows checked afterwards, but not on real drives yet. Keep a copy of important files.
 
 ## Requirements
 
@@ -20,6 +20,9 @@ A macOS app that opens Windows NTFS drives with its own driver. There is nothing
 2. Click **Apply Changes…** and enter your Mac password.
 3. Use the drives in Finder.
 
+To change files, open the drive's page, turn on **Allow changes**, and apply. This setting is not kept: a drive is read-only again the next time you open it.
+**Eject the drive or turn it off here before you unplug it.**
+
 A drive stays open until you restart or turn it off. Then macOS's own driver, or another one you have installed, takes over again. A green check mark in the sidebar marks an open drive.
 
 ## Prepare Windows
@@ -36,6 +39,7 @@ Always choose **Shut Down** before you switch to macOS.
 | Message | What to do |
 |---|---|
 | The driver could not read it | BitLocker drives are not supported. Otherwise, run `chkdsk /f` on the drive in Windows |
+| Windows did not close this drive cleanly, or is hibernated | See [Prepare Windows](#prepare-windows). If that is not enough, run `chkdsk /f` on the drive in Windows |
 | The drive is in use | Close files and Finder windows on that drive |
 | macOS denied access to the disk | Allow PancakeApfs under Full Disk Access |
 
@@ -43,9 +47,9 @@ The full log is in `/var/log/pancakeapfs.log`.
 
 ## How it works
 
-The driver reads NTFS in a normal program and connects to macOS through its built-in NFS client, on this Mac only. Root is used only to open the disk and mount it. While a drive is open, other users of this Mac can read it too.
+The driver handles NTFS in a normal program and connects to macOS through its built-in NFS client, on this Mac only. Root is used only to open the disk and mount it. While a drive is open, other users of this Mac can read it too.
 
-Writing works on test images. It stays off in the app until Windows `chkdsk` finds no errors after every test. See [Driver](Driver/README.md).
+When you allow changes, the driver marks the drive for checking before the first change and removes the mark about two seconds after the last one. If the power fails in between, Windows checks the drive. macOS cannot mount the drive at the same time. See [Driver](Driver/README.md).
 
 ## Build
 

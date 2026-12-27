@@ -1,5 +1,18 @@
 import Foundation
 
+/// How PancakeApfs has a drive open, or should have it open.
+enum Access: Sendable {
+    case closed, readOnly, writable
+
+    var helperMode: String {
+        switch self {
+        case .closed: return "off"
+        case .readOnly: return "on"
+        case .writable: return "write"
+        }
+    }
+}
+
 struct Drive: Identifiable, Equatable, Sendable {
     let id: String          // e.g. disk1s4
     let name: String
@@ -10,6 +23,8 @@ struct Drive: Identifiable, Equatable, Sendable {
     let isOpen: Bool
     let isReadOnly: Bool
     let isWindowsSystem: Bool
+
+    var access: Access { isOpen ? (isReadOnly ? .readOnly : .writable) : .closed }
 }
 
 struct CommandResult {
@@ -41,7 +56,7 @@ enum DriveService {
         do {
             for drive in try listDrives() {
                 print(drive.id, drive.name, drive.size, drive.mountPoint ?? "-",
-                      drive.isOpen ? "PancakeApfs" : "macOS", separator: "|")
+                      !drive.isOpen ? "macOS" : drive.isReadOnly ? "PancakeApfs" : "PancakeApfs, changes allowed", separator: "|")
             }
             return 0
         } catch {
@@ -95,11 +110,11 @@ enum DriveService {
     }
 
     /// Returns a message for each drive that failed. An empty result means success or cancelled.
-    static func setOpen(_ open: Bool, drives: [Drive]) throws -> [String] {
+    static func setAccess(_ access: Access, drives: [Drive]) throws -> [String] {
         guard let helper = Bundle.main.path(forResource: "pancake-helper", ofType: "sh") else {
             throw HelperError(message: "The helper script is missing. Build the app with build.sh.")
         }
-        let words = ["/bin/bash", helper, open ? "on" : "off", String(getuid()), String(getgid())]
+        let words = ["/bin/bash", helper, access.helperMode, String(getuid()), String(getgid())]
             + drives.map(\.id)
         let command = words.map(shellQuote).joined(separator: " ")
         let result = try runCommand("/usr/bin/osascript", [
@@ -131,6 +146,9 @@ enum DriveService {
         case "busy": return "The drive is in use. Close its files and windows, then try again."
         case "denied": return "macOS denied access to the disk. Allow PancakeApfs under Privacy & Security > Full Disk Access."
         case "server": return "The driver could not read it. If this drive uses BitLocker, it is not supported. Otherwise, run “chkdsk /f” on it in Windows. The Log page has more."
+        case "unclean": return "Windows did not close this drive cleanly, so changing it is not safe. In Windows, run “chkdsk /f” on it, then choose Shut Down with Fast Startup off. You can still open it read-only."
+        case "hibernated": return "Windows is hibernated on this drive, so changing it is not safe. In Windows, turn off Fast Startup, then choose Shut Down. You can still open it read-only."
+        case "protected": return "The drive is write-protected. You can still open it read-only."
         case "mount": return "macOS could not connect to the driver. The Log page has more."
         case "driver": return "The NTFS driver is missing from the app. Install PancakeApfs again from the .dmg."
         case "notntfs": return "This is not an NTFS drive."

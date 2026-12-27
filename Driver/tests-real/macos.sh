@@ -4,7 +4,7 @@
 # Needs no root, kernel extension or macFUSE. The image is only read.
 set -euo pipefail
 BIN=$1; IMAGE=$2; WANT=$(cd "$(dirname "$3")" && pwd)/$(basename "$3"); FILE=${IMAGE%@*}
-T=$(mktemp -d); M=$T/mount; mkdir "$M"
+T=$(mktemp -d "${TMPDIR:-/tmp}/pancake.XXXXXX"); M=$T/mount; mkdir "$M"
 PID=
 fail() { echo "FAIL $*"; exit 1; }
 # macOS's bash 3.2 does not stop when [[ ]] is false, so every check has its own "|| fail".

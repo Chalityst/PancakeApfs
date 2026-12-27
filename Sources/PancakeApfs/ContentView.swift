@@ -13,6 +13,8 @@ struct ContentView: View {
     @State private var history: [Page] = [.drives]
     @State private var position = 0
     @State private var search = ""
+    /// The drive for which the question about changes is open.
+    @State private var asking: Drive?
 
     private var page: Page { history[position] }
 
@@ -41,6 +43,15 @@ struct ContentView: View {
             Button("OK") {}
         } message: {
             Text(model.message ?? "")
+        }
+        .alert("Allow changes to “\(asking?.name ?? "")”?", isPresented: Binding(
+            get: { asking != nil }, set: { if !$0 { asking = nil } }
+        ), presenting: asking) { drive in
+            Button("Allow Changes") { model.setWanted(.writable, for: drive) }
+            Button("Cancel", role: .cancel) {}
+        } message: { drive in
+            Text("Writing is new, so mistakes are possible. Only continue if you have a copy of everything important on this drive."
+                 + (drive.isWindowsSystem ? "\n\nWindows is on this drive. A mistake could stop it from starting." : ""))
         }
     }
 
@@ -185,7 +196,7 @@ struct ContentView: View {
                         .help("Refresh")
                         .accessibilityLabel("Refresh")
                     if !model.pending.isEmpty {
-                        Button("Cancel") { model.changed = [] }.buttonStyle(.pill)
+                        Button("Cancel") { model.changed = [:] }.buttonStyle(.pill)
                         Button("Apply Changes…") { Task { await model.applyPending() } }.buttonStyle(.pill(.tinted))
                     } else if !model.open.isEmpty {
                         Button("Close All…") { Task { await model.closeAll() } }
@@ -196,7 +207,7 @@ struct ContentView: View {
             .frame(height: 56)
             Hairline()
             if model.hasDriver {
-                CardText("Drives open as read-only. Writing is not ready yet.")
+                CardText("Drives open as read-only. To change files, open a drive’s page and allow changes.")
             } else {
                 CardText("The driver is missing. Install PancakeApfs again from the .dmg.", isWarning: true)
             }
@@ -231,6 +242,15 @@ struct ContentView: View {
             Card {
                 openSwitch(drive, title: "Open with PancakeApfs",
                            subtitle: "Lasts until you restart or turn it off.")
+                Hairline()
+                CardRow(title: "Allow changes", subtitle: "New, so keep a copy of important files. Off means read-only.") {
+                    Toggle("Allow changes", isOn: Binding(
+                        get: { model.wanted(drive) == .writable },
+                        set: { if $0 { asking = drive } else { model.setWanted(.readOnly, for: drive) } }))
+                        .labelsHidden()
+                        .cardSwitch()
+                        .disabled(model.busy || !model.hasDriver || model.wanted(drive) == .closed)
+                }
             }
             CardHeading("Details")
             Card {
@@ -258,8 +278,8 @@ struct ContentView: View {
 
     private func openSwitch(_ drive: Drive, title: String, subtitle: String) -> some View {
         CardRow(title: title, subtitle: subtitle) {
-            Toggle(title, isOn: Binding(get: { model.wantsOpen(drive) },
-                                        set: { model.setWanted($0, for: drive) }))
+            Toggle(title, isOn: Binding(get: { model.wanted(drive) != .closed },
+                                        set: { model.setWanted($0 ? .readOnly : .closed, for: drive) }))
                 .labelsHidden()
                 .cardSwitch()
                 .disabled(model.busy || (!model.hasDriver && !drive.isOpen))
@@ -271,14 +291,17 @@ struct ContentView: View {
     }
 
     private func rowText(_ drive: Drive) -> String {
-        if model.changed.contains(drive.id) {
-            return drive.isOpen ? "Will go back to macOS" : "Will open with PancakeApfs"
+        switch model.changed[drive.id] {
+        case .closed: return "Will go back to macOS"
+        case .readOnly: return "Will open as read-only"
+        case .writable: return "Will open for changes"
+        case nil: break
         }
         return "\(sizeText(drive)) · \(stateText(drive))"
     }
 
     private func stateText(_ drive: Drive) -> String {
-        if drive.isOpen { return "Open with PancakeApfs" }
+        if drive.isOpen { return drive.isReadOnly ? "Open, read-only" : "Open, changes allowed" }
         if drive.mountPoint == nil { return "Not mounted" }
         return drive.isReadOnly ? "Read-only, by macOS" : "Writable, by another driver"
     }
