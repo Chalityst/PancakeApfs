@@ -48,6 +48,11 @@ def attributes(raw):
     assert pos + 8 == used, 'record length is wrong'
 
 
+def name_of(a):
+    at = struct.unpack_from('<H', a, 10)[0]
+    return a[at:at + a[9] * 2].decode('utf-16-le')
+
+
 def value(a):
     if not a[8]:
         length, start = struct.unpack_from('<IH', a, 16)
@@ -68,30 +73,47 @@ for n in range(len(mft) // record_size):
         heads[n] = undo(raw, b'FILE')
         records[n] = list(attributes(heads[n]))
         ids = [struct.unpack_from('<H', a, 14)[0] for _, a in records[n]]
-        if len(set(ids)) < len(ids) or max(ids) >= struct.unpack_from('<H', heads[n], 40)[0]:
+        if len(set(ids)) < len(ids) or max(ids, default=-1) >= struct.unpack_from('<H', heads[n], 40)[0]:
             problems.append(f'record {n}: attribute numbers are wrong')
         if [kind for kind, _ in records[n]] != sorted(kind for kind, _ in records[n]):
             problems.append(f'record {n}: attributes are not sorted')
 
-owner, sizes, copies = {0: 'boot'}, {}, []
+def base_of(n):
+    """The file that record n belongs to: large files need more than one record."""
+    return (struct.unpack_from('<Q', heads[n], 32)[0] & (1 << 48) - 1) or n
+
+
+owner, sizes, pieces = {0: 'boot'}, {}, {}
 for n, attrs in records.items():
     for kind, a in attrs:
         if a[8]:
             first_vcn, last = struct.unpack_from('<QQ', a, 16)
-            allocated, size, initialized = struct.unpack_from('<QQQ', a, 40)
             count = 0
             for lcn, length in runs_of(a[struct.unpack_from('<H', a, 32)[0]:]):
                 count += length
                 for c in range(lcn, lcn + length) if lcn is not None else ():
-                    if c in owner:
+                    if c in owner and (owner[c], n) != ('boot', 7):  # $Boot is the boot sector
                         problems.append(f'cluster {c}: {owner[c]} and {n}')
                     owner[c] = n
-            if (last + 1 - first_vcn) % 2**64 != count or allocated != count * cluster or not initialized <= size <= allocated:
-                problems.append(f'record {n}: sizes do not fit together')
-        elif kind == 0x80:
-            allocated, size = (len(value(a)) + 7) // 8 * 8, len(value(a))
-        if kind == 0x80 and not a[9]:
-            sizes[n] = (allocated, size)
+            if (last + 1 - first_vcn) % 2**64 != count:
+                problems.append(f'record {n}: a list of clusters has the wrong length')
+            pieces.setdefault((base_of(n), kind, name_of(a)), []).append((first_vcn, count, a))
+        elif kind == 0x80 and not a[9]:
+            sizes[base_of(n)] = ((len(value(a)) + 7) // 8 * 8, len(value(a)))
+for (n, kind, name), parts in pieces.items():
+    parts.sort(key=lambda part: part[0])
+    a, end = parts[0][2], 0
+    for first_vcn, count, _ in parts:
+        if first_vcn != end:
+            problems.append(f'record {n}: clusters are missing')
+        end = first_vcn + count
+    allocated, size, initialized = struct.unpack_from('<QQQ', a, 40)
+    if allocated != end * cluster or not initialized <= size <= allocated:
+        problems.append(f'record {n}: sizes do not fit together')
+    if kind == 0x80 and not name:
+        if a[34]:  # compressed: folders show the space that is really used
+            allocated = struct.unpack_from('<Q', a, 64)[0]
+        sizes[n] = (allocated, size)
 
 bitmap = value(next(a for kind, a in records[6] if kind == 0x80))
 for c in range(total):
@@ -143,15 +165,20 @@ def details(key):
     return struct.unpack_from('<Q', key, 0)[0], key[64:]
 
 
-names = {}
+names, family = {}, {}
+for n in records:
+    family.setdefault(base_of(n), []).append(n)
 for n, attrs in records.items():
-    mine = [details(value(a)) for kind, a in attrs if kind == 0x30]
+    if base_of(n) != n:
+        continue
+    mine = [details(value(a)) for m in family[n] for kind, a in records[m] if kind == 0x30]
     if n >= 24 and struct.unpack_from('<H', heads[n], 18)[0] != len(mine):
         problems.append(f'record {n}: wrong number of links')
     for one in mine if n >= 24 else ():
         names[n, one] = 0
 for n, attrs in records.items():
-    parts = {kind: value(a) for kind, a in attrs if a[9]}
+    # Other indexes, such as the one for security settings, do not hold names.
+    parts = {kind: value(a) for m in family.get(n, ()) for kind, a in records[m] if name_of(a) == '$I30'}
     if 0x90 not in parts:
         continue
     size, used, last = struct.unpack_from('<I', parts[0x90], 8)[0], set(), None
@@ -171,7 +198,8 @@ for n, attrs in records.items():
             else:
                 names[child, details(key)] += 1
         copy = struct.unpack_from('<QQ', key, 40)
-        if child in sizes and copy != (0, 0) and copy != sizes[child]:
+        # NTFS does not keep the sizes of its own files up to date here; chkdsk accepts that.
+        if child >= 24 and child in sizes and copy != (0, 0) and copy != sizes[child]:
             problems.append(f'folder {n}: size of {child} is {copy}, not {sizes[child]}')
     marked = int.from_bytes(parts.get(0xb0, b''), 'little')
     if marked != sum(1 << i for i in used):
