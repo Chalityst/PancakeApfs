@@ -40,6 +40,8 @@ impl Device {
 
     pub(crate) fn write(&self, at: u64, data: &[u8]) -> Result<()> {
         let start = self.offset.checked_add(at).ok_or(Error::Corrupt("offset too large"))?;
+        #[cfg(feature = "record")]
+        record(b'W', start, data);
         let mut done = 0;
         while done < data.len() {
             match write_at(&self.file, &data[done..], start + done as u64) {
@@ -54,11 +56,15 @@ impl Device {
 
     /// Waits until everything written so far is on the disk.
     pub(crate) fn sync(&self) -> Result<()> {
+        #[cfg(feature = "record")]
+        record(b'S', 0, &[]);
         Ok(self.file.sync_all()?)
     }
 
     /// Makes sure that everything written so far reaches the disk before anything written later.
     pub(crate) fn order(&self) -> Result<()> {
+        #[cfg(feature = "record")]
+        record(b'B', 0, &[]);
         #[cfg(target_os = "macos")]
         {
             use std::os::fd::AsRawFd;
@@ -94,6 +100,18 @@ impl Device {
         buffer.truncate(need);
         buffer.drain(..(start - first) as usize);
         Ok(buffer)
+    }
+}
+
+/// For tests only: adds each write to the file named by PANCAKE_RECORD, to replay interruptions and count bytes.
+#[cfg(feature = "record")]
+fn record(kind: u8, at: u64, data: &[u8]) {
+    use std::io::Write;
+    static FILE: std::sync::OnceLock<Option<File>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| std::env::var_os("PANCAKE_RECORD").map(|path| File::create(path).unwrap()));
+    if let Some(mut file) = file.as_ref() {
+        let entry = [&[kind][..], &at.to_le_bytes(), &(data.len() as u64).to_le_bytes(), data].concat();
+        file.write_all(&entry).unwrap();
     }
 }
 

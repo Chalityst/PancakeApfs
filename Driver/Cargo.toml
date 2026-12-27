@@ -5,5 +5,9 @@ edition = "2021"
 description = "PancakeApfs's own NTFS engine (read-only for now)"
 publish = false
 
+[features]
+# For tests only: writes a copy of every change to a file.
+record = []
+
 [profile.release]
 overflow-checks = true

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Changes a copy of an NTFS image through macOS's own NFS client, does the same in a normal folder, and compares.
-# Usage: macos-write.sh BIN IMAGE[@OFFSET] [KEEP]   (KEEP: where to leave the changed image)
+# Usage: macos-write.sh BIN IMAGE[@OFFSET] [KEEP]   (KEEP: where to leave the changed image, and KEEP.sums)
 # Needs no root, kernel extension or macFUSE. The original image is only read.
 set -euo pipefail
 BIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); FILE=${2%@*}; OFFSET=${2#"$FILE"}
@@ -86,8 +86,10 @@ if dirty; then fail "still marked after being quiet"; fi; echo "ok   a quiet vol
 start; same "still the same after mounting again"
 echo y >"$W/last"; echo y >"$M/test/last"; stop
 if dirty; then fail "still marked after stopping"; fi; echo "ok   stopping marks the volume as clean"
+if [[ -n ${3:-} ]]; then
+  cp "$T/image" "$3"; (cd "$W"; find . -type f -print0 | xargs -0 shasum -a 256 | sed 's|  \./|  |') >"$3.sums"
+fi
 start; echo z >"$W/last"; echo z >"$M/test/last"; sync; kill -9 "$PID"; wait "$PID" 2>/dev/null || true; PID=
 dirty || fail "an interrupted change is not marked"; echo "ok   an interrupted change leaves the volume marked for checking"
 umount -f "$M"
 if grep -q . "$T/log"; then cat "$T/log"; fail "messages"; fi
-[[ -z ${3:-} ]] || { cp "$T/image" "$3"; }

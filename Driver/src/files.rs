@@ -708,7 +708,8 @@ impl Writer {
         }
     }
 
-    /// Writes the whole index again, with some room in every block.
+    /// Writes the whole index again, with some room in every block. It goes to free space, and the record then
+    /// switches to it in one step, so that the folder stays readable if the power fails.
     fn rebuild(&self, folder: &Folder, items: Vec<Item>) -> Result<IndexChange> {
         let now = windows_time();
         let mut level = Node { items, end: None };
@@ -744,8 +745,17 @@ impl Writer {
                 nodes.push(node);
                 (nodes.len() as u64 - 1) * step
             });
-            let size = old_size.max((nodes.len() * folder.block) as u64);
-            let (runs, claims) = self.more_space(&old_runs, size)?;
+            let mut size = (nodes.len() * folder.block) as u64;
+            let (runs, claims, frees) = match self.more_space(&[], size) {
+                Ok((runs, claims)) => (runs, claims, old_runs.clone()),
+                // On a full volume the old place has to do.
+                Err(Error::Refused(_)) => {
+                    size = size.max(old_size);
+                    let (runs, claims) = self.more_space(&old_runs, size)?;
+                    (runs, claims, Vec::new())
+                }
+                Err(e) => return Err(e),
+            };
             let allocated = runs.iter().map(|r| r.clusters).sum::<u64>() * self.volume.cluster;
             let mut bits = vec![0u8; (size / folder.block as u64).div_ceil(64) as usize * 8];
             (0..nodes.len()).for_each(|n| bits[n / 8] |= 1 << (n % 8));
@@ -780,7 +790,7 @@ impl Writer {
                         Ok(((i * folder.block) as u64, node.block(folder.block, number, old.unwrap_or(0))?))
                     });
                     let blocks = blocks.collect::<Result<Vec<_>>>()?;
-                    return Ok(IndexChange { claims, runs, blocks, bits: large, record, frees: Vec::new() });
+                    return Ok(IndexChange { claims, runs, blocks, bits: large, record, frees });
                 }
             }
         }

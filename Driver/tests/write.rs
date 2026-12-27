@@ -574,3 +574,41 @@ fn unsupported_changes_do_not_touch_the_image() {
     writer.finish().unwrap();
     assert!(before == std::fs::read(&image.0).unwrap());
 }
+
+#[test]
+fn neighbours_can_be_deleted_and_old_references_stop_working() {
+    let image = Image::new("neighbours");
+    let mut writer = image.writer().unwrap();
+    // Names next to each other share a block, which may not be left empty.
+    let mut names: Vec<String> = writer.volume().list(&writer.volume().find("many").unwrap()).unwrap()
+        .into_iter().map(|entry| entry.name).collect();
+    names.sort_by_key(|name| name.to_uppercase());
+    for (round, part) in names[500..1100].chunks(40).enumerate() {
+        for (i, name) in part.iter().enumerate() {
+            let path = format!("many/{name}");
+            let old = writer.volume().find_reference(&path).unwrap();
+            delete(&mut writer, &path).unwrap();
+            assert!(writer.volume().file(old).is_err() && writer.write(old, 0, b"x").is_err());
+            if (round, i) == (0, 0) {
+                // The record is used again, but it is another file now.
+                let new = create(&mut writer, "again", false).unwrap();
+                assert_eq!(new & 0xffff_ffff_ffff, old & 0xffff_ffff_ffff);
+                assert!(writer.volume().file(old).is_err() && writer.write(old, 0, b"x").is_err());
+                delete(&mut writer, "again").unwrap();
+            }
+            if round < 2 {
+                // Such a block would only exist until the next name is deleted, so look every time.
+                let raw = std::fs::read(&image.0).unwrap();
+                let empty = |at: &usize| raw[*at..].starts_with(b"INDX") && {
+                    let first = at + 24 + number_at(&raw, at + 24, 4);
+                    raw[first + 12] & 2 != 0
+                };
+                assert_eq!((0..raw.len()).step_by(4096).find(empty), None, "{i}");
+            }
+        }
+        writer.settle().unwrap();
+        if round % 3 == 0 {
+            check_space(&image);
+        }
+    }
+}

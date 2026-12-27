@@ -37,3 +37,50 @@ jobs:
       - run: cd Driver; cargo build --release
       - shell: pwsh
         run: ./Driver/tests-real/windows.ps1 -Bin "$PWD/Driver/target/release/pancake-ntfs.exe"
+  windows-more:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [power, large]
+    steps:
+      - uses: actions/checkout@v7
+      - run: cd Driver; cargo build --release --features record
+      - shell: pwsh
+        run: ./Driver/tests-real/windows-more.ps1 -Mode ${{ matrix.mode }} -Bin "$PWD/Driver/target/release/pancake-ntfs.exe"
+  # A volume made by Windows, changed by macOS through a mount, and checked by Windows.
+  mount-1-windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - shell: pwsh
+        run: ./Driver/tests-real/windows-more.ps1 -Mode make -Out "$PWD/disk"
+      - uses: actions/upload-artifact@v7
+        with: { name: disk-1, path: disk, retention-days: 1 }
+  mount-2-macos:
+    needs: mount-1-windows
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: disk-1, path: disk }
+      - run: cd Driver && cargo build --release
+      - run: |
+          mkdir out
+          bash Driver/tests-real/macos-write.sh Driver/target/release/pancake-ntfs "disk/disk.vhd@$(cat disk/offset)" out/disk.vhd
+          mv out/disk.vhd.sums out/sums
+      - uses: actions/upload-artifact@v7
+        with: { name: disk-2, path: out, retention-days: 1 }
+  mount-3-windows:
+    needs: mount-2-macos
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: disk-2, path: disk }
+      - shell: pwsh
+        run: ./Driver/tests-real/windows-more.ps1 -Mode check -Out "$PWD/disk"
