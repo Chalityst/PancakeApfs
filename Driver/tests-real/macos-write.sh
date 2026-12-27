@@ -6,7 +6,7 @@
 set -euo pipefail
 BIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); FILE=${2%@*}; OFFSET=${2#"$FILE"}
 T=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/pancake.XXXXXX")" && pwd -P); M=$T/mount; W=$T/want; mkdir "$M" "$W"
-PID=; NODE=
+PID=; NODE=; SHARE=
 fail() { echo "FAIL $*"; exit 1; }
 finish() {
   mount | grep -qF " on $M " && { umount "$M" || umount -f "$M"; }
@@ -22,6 +22,7 @@ attach() { # only ever the disk that was just made from the copy
   NODE=$(awk 'NR==1{print $1}' "$T/nodes"); PART=$(awk 'END{print $1}' "$T/nodes")
   [[ $NODE == /dev/disk[0-9]* && $PART == "$NODE"* ]] || fail "no disk"
   I=/dev/r${PART#/dev/}
+  SHARE=${PART#/dev/} # the driver ends when a disk's own name is no longer mounted
 }
 detach() { [[ -z $NODE ]] || { hdiutil detach -quiet "$NODE"; NODE=; }; }
 attach
@@ -41,7 +42,7 @@ start() {
   for _ in $(seq 100); do [[ -s $T/port ]] && break; sleep 0.1; done
   PORT=$(awk '/^port /{print $2}' "$T/port"); [[ -n $PORT ]] || { cat "$T/log"; fail "no server"; }
   /sbin/mount -t nfs -o "vers=3,tcp,port=$PORT,mountport=$PORT,soft,locallocks,noresvport,nobrowse,timeo=300,dumbtimer,rsize=524288,wsize=524288,nosuid,nodev" \
-    localhost:/ "$M"
+    "localhost:/$SHARE" "$M"
 }
 stop() { umount "$M"; kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; PID=; }
 dirty() { "$BIN" info "$I" | grep -q 'dirty: true'; }
