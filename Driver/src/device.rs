@@ -1,5 +1,5 @@
 use crate::{Error, Result};
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io;
 
 /// Raw macOS disks only accept aligned reads, so every read is widened to this.
@@ -13,7 +13,12 @@ pub struct Device {
 impl Device {
     /// Opens a disk or image read-only. `offset` is where the volume starts.
     pub fn open(path: &str, offset: u64) -> Result<Device> {
-        Ok(Device { file: File::open(path)?, offset })
+        let file = File::open(path)?;
+        // While an image is being read, nothing else may change it.
+        if file.metadata()?.is_file() && matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)) {
+            return Err(Error::Refused("the image is in use"));
+        }
+        Ok(Device { file, offset })
     }
 
     /// Opens an image for writing. Real disks are refused until writing has been proven on images.

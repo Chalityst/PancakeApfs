@@ -56,6 +56,7 @@ fn run(args: &[String]) -> Outcome {
             let (uid, gid) = owner.unwrap_or("0:0").split_once(':').ok_or(USAGE)?;
             let server = nfs::Server::new(volume, uid.parse()?, gid.parse()?)?;
             let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+            become_user(uid.parse()?, gid.parse()?)?;
             println!("port {}", listener.local_addr()?.port());
             std::io::stdout().flush()?;
             server.run(listener)?;
@@ -72,6 +73,25 @@ fn run(args: &[String]) -> Outcome {
         }
         _ => return Err(USAGE.into()),
     }
+    Ok(())
+}
+
+/// Opening a disk needs root, but nothing after that does.
+#[cfg(unix)]
+fn become_user(uid: u32, gid: u32) -> std::io::Result<()> {
+    use std::ffi::c_int;
+    extern "C" {
+        fn geteuid() -> u32;
+        fn setgroups(count: c_int, groups: *const u32) -> c_int;
+        fn setgid(gid: u32) -> c_int;
+        fn setuid(uid: u32) -> c_int;
+    }
+    // Safe: these take plain numbers, and one pointer to a number that outlives the call.
+    let failed = unsafe { geteuid() == 0 && (setgroups(1, &gid) != 0 || setgid(gid) != 0 || setuid(uid) != 0) };
+    if failed { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+}
+#[cfg(not(unix))]
+fn become_user(_: u32, _: u32) -> std::io::Result<()> {
     Ok(())
 }
 

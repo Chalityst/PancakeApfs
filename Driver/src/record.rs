@@ -160,8 +160,49 @@ pub fn protect(raw: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
+/// The stored form of a run list.
+pub fn encode_runs(runs: &[Run]) -> Vec<u8> {
+    fn number(n: i64) -> Vec<u8> {
+        let all = n.to_le_bytes();
+        // As few bytes as keep the value, including its sign.
+        let length = (1..8).find(|l| signed(&all[..*l]) == n).unwrap_or(8);
+        all[..length].to_vec()
+    }
+    let mut out = Vec::new();
+    let mut last = 0i64;
+    for run in runs {
+        let clusters = number(run.clusters as i64);
+        let step = run.lcn.map_or(Vec::new(), |lcn| number(lcn as i64 - last));
+        last = run.lcn.map_or(last, |lcn| lcn as i64);
+        out.push((step.len() << 4 | clusters.len()) as u8);
+        out.extend(clusters);
+        out.extend(step);
+    }
+    out.push(0);
+    out
+}
+
+/// Replaces an attribute, given its place in a record whose sector markers are undone.
+pub fn replace(raw: &mut [u8], (start, length): (usize, usize), new: &[u8]) -> Result<()> {
+    let used = u32_at(raw, 24)? as usize;
+    let rest = bytes(raw, 0, used)?.get(start + length..).ok_or(Error::Corrupt("bad attribute length"))?.to_vec();
+    let end = start + new.len() + rest.len();
+    if end > raw.len() {
+        return Err(Error::Unsupported("files that need more than one record"));
+    }
+    raw[start..start + new.len()].copy_from_slice(new);
+    raw[start + new.len()..end].copy_from_slice(&rest);
+    raw[end..].fill(0);
+    raw[24..28].copy_from_slice(&(end as u32).to_le_bytes());
+    Ok(())
+}
+
 /// Where the first part of an unnamed attribute is in a record: its start and length.
 pub fn locate(raw: &[u8], kind: u32) -> Result<Option<(usize, usize)>> {
+    locate_named(raw, kind, "")
+}
+
+pub fn locate_named(raw: &[u8], kind: u32, name: &str) -> Result<Option<(usize, usize)>> {
     let mut pos = u16_at(raw, 20)? as usize;
     loop {
         let found = u32_at(raw, pos)?;
@@ -173,7 +214,8 @@ pub fn locate(raw: &[u8], kind: u32) -> Result<Option<(usize, usize)>> {
             return Err(Error::Corrupt("bad attribute length"));
         }
         let first = u8_at(raw, pos + 8)? == 0 || u64_at(raw, pos + 16)? == 0;
-        if found == kind && u8_at(raw, pos + 9)? == 0 && first {
+        let units = u8_at(raw, pos + 9)? as usize;
+        if found == kind && first && utf16_at(raw, pos + u16_at(raw, pos + 10)? as usize, units)? == name {
             return Ok(Some((pos, length)));
         }
         pos += length;
@@ -213,6 +255,14 @@ mod tests {
             Run { lcn: None, clusters: 8 },
             Run { lcn: Some(0x5624), clusters: 4 },
         ]);
+    }
+
+    #[test]
+    fn encoded_runs_decode_to_the_same() {
+        let run = |lcn, clusters| Run { lcn, clusters };
+        let runs = [run(Some(127), 127), run(Some(255), 128), run(None, 32768), run(Some(1), 1), run(Some(1 << 40), 1 << 33)];
+        assert_eq!(decode_runs(&encode_runs(&runs)).unwrap(), runs);
+        assert_eq!(encode_runs(&[]), [0]);
     }
 
     #[test]

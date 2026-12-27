@@ -18,7 +18,7 @@ truncate -s 30M "$M/sparse"; echo end >> "$M/sparse"
 printf middle | dd of="$M/sparse" bs=1 seek=9000000 conv=notrunc status=none
 # Interleaved writes split both files into many pieces.
 for i in $(seq 400); do head -c 9000 /dev/urandom >> "$M/pieces1"; head -c 5000 /dev/urandom >> "$M/pieces2"; done
-setfattr -h -n system.ntfs_attrib -v 0x00000800 "$M/packed"
+setfattr -h -n system.ntfs_attrib_be -v 0x00000800 "$M/packed"
 seq 400000 > "$M/packed/numbers.txt"
 head -c 3000000 /dev/urandom > "$M/packed/random.bin"
 { seq 50000; head -c 500000 /dev/urandom; head -c 2000000 /dev/zero; seq 1000; } > "$M/packed/mixed"
@@ -34,6 +34,13 @@ diff -r "$M" "$T/out"
 [[ $sum == "$(sha256sum "$T/disk.img")" ]]
 echo "ok   all files identical, image unchanged"
 
+# Make sure that compression is really being tested.
+for f in numbers.txt random.bin mixed; do
+  flags=$(getfattr -h --only-values -n system.ntfs_attrib_be "$M/packed/$f" | od -An -tx1 | tr -d ' \n')
+  (( 0x$flags & 0x800 )) || { echo "FAIL packed/$f is not compressed ($flags)"; exit 1; }
+done
+echo "ok   compressed files are compressed"
+
 # Change files, then let ntfs-3g read them back.
 sudo umount "$M"; cp "$T/disk.img" "$T/changed.img"
 change() {
@@ -42,6 +49,8 @@ change() {
   dd if="$T/part" of="$T/out/$1" bs=1M seek="$2" oflag=seek_bytes conv=notrunc status=none
 }
 change small.txt 2 3; change large.bin 5000001 300000; change pieces1 4000 1000000
+change empty 0 3; change empty 3 70000; change small.txt 6 400; change small.txt 9000 5000
+change large.bin 20000000 3000000; change "many/file with a long name 1234.txt" 2 20000
 cp "$T/out/small.txt" "$T/out/a/hardlink.txt"
 if echo x | "$BIN" write "$T/changed.img" packed/random.bin 0 2>/dev/null; then echo "FAIL wrote to a compressed file"; exit 1; fi
 ntfsfix -n "$T/changed.img"

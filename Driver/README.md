@@ -1,13 +1,13 @@
 # pancake-ntfs
 
-PancakeApfs's own NTFS engine, written from scratch in Rust. The app does not use it yet: it still uses ntfs-3g and macFUSE.
+PancakeApfs's own NTFS engine, written from scratch in Rust. The app uses it to read drives.
 
 ## Plan
 
 1. **Read** files and folders. Done.
-2. **Connect to macOS** through its built-in NFS client, read-only. Works on test images; not in the app yet. No kernel extension, macFUSE or Apple developer account.
-3. **Write**, on test images only. Changing data inside existing files works; making files larger, creating and deleting are next. Not finished until Windows `chkdsk` finds no errors after every test.
-4. **Replace** ntfs-3g and macFUSE in the app.
+2. **Connect to macOS** through its built-in NFS client, read-only. Done, and used by the app. Not tested on real drives yet. No kernel extension, macFUSE or Apple developer account.
+3. **Write**, on test images only. Changing files and making them larger works. Making them smaller, creating and deleting are next. Not finished until Windows `chkdsk` finds no errors after every test.
+4. **Write in the app**, through the NFS connection. Before that, also: tell the Windows change journal about changes, and write in whole sectors, which real disks need.
 
 ## Rules
 

@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
-"""Makes a small NTFS image for macos.sh and tests/write.rs, without any NTFS tools: make-image.py IMAGE CHECKSUMS
+"""Makes a small NTFS image for macos.sh and tests/write.rs, without any NTFS tools:
+make-image.py IMAGE CHECKSUMS [CLUSTER SIZE]
 
 It has just enough for reading. The Linux and Windows tests cover volumes made by real NTFS drivers.
 """
 import hashlib, random, struct, sys
 
-CLUSTER, RECORD, TOTAL = 4096, 1024, 25600  # 100 MB
+CLUSTER, RECORD, BLOCK = int(sys.argv[3]) if len(sys.argv) > 3 else 4096, 1024, 4096
+TOTAL = (100 if CLUSTER == 4096 else 200) * 1024 * 1024 // CLUSTER
 BASE_TIME = 116444736000000000
 rng = random.Random(7)
 image = bytearray(TOTAL * CLUSTER)
 next_cluster = 16
+used = {0}
 
 
-def allocate(count):
+def allocate(count, spare=False):
     global next_cluster
     start = next_cluster
     next_cluster += count
     assert next_cluster <= TOTAL
+    if not spare:
+        used.update(range(start, next_cluster))
     return start
 
 
@@ -70,7 +75,7 @@ def store(kind, data, name='', pieces=1):
         lcn = runs[at] = allocate(length)
         chunk = data[at * CLUSTER:(at + length) * CLUSTER]
         image[lcn * CLUSTER:lcn * CLUSTER + len(chunk)] = chunk
-        allocate(1)  # keeps the pieces apart
+        allocate(1, spare=True)  # keeps the pieces apart
     return mapped(kind, [(runs[at], length) for at, length in parts], len(data), name)
 
 
@@ -89,14 +94,14 @@ def index(entries):
 
     def header(body, start):
         return struct.pack('<IIII', start, start + len(body), start + len(body), 0)
-    top = struct.pack('<IIII', 0x30, 1, CLUSTER, 1)
+    top = struct.pack('<IIII', 0x30, 1, BLOCK, 1)
     if sum(map(len, coded)) < 400:
         body = b''.join(coded) + end
         return resident(0x90, top + header(body, 16) + body, '$I30')
     blocks, current = [], b''
     for one in coded + [None]:
         if one is None or len(current) + len(one) > 3900:
-            block = bytearray(CLUSTER)
+            block = bytearray(BLOCK)
             struct.pack_into('<4sHHQQ', block, 0, b'INDX', 40, 9, 0, len(blocks))
             block[24:40] = header(current + end, 40)
             block[64:64 + len(current) + 16] = current + end
@@ -153,7 +158,7 @@ tail = rng.randbytes(CLUSTER)
 lcn = allocate(1)
 image[lcn * CLUSTER:(lcn + 1) * CLUSTER] = tail
 add({
-    'empty': b'', 'small.txt': b'small\n', 'large.bin': rng.randbytes(20000003),
+    'straße.txt': b'sharp s\n', 'empty': b'', 'small.txt': b'small\n', 'large.bin': rng.randbytes(20000003),
     'pieces': (store(0x80, pieces, pieces=40), pieces),
     'sparse': (mapped(0x80, [(None, 2000), (lcn, 1)], 2001 * CLUSTER), bytes(2000 * CLUSTER) + tail),
     # Only the first 5000 bytes were ever written. The rest reads as zeros, whatever the disk holds.
@@ -164,30 +169,34 @@ add({
 }, 5, 5, '.', '')
 
 record(3, resident(0x60, 'Pancake'.encode('utf-16le')) + resident(0x70, struct.pack('<QBBH', 0, 3, 1, 0)))
-# A journal with nothing to replay, and room for the copy of the first four records.
+# The capital form of every character that has one.
+upper = [chr(n).upper() for n in range(65536)]
+record(10, store(0x80, b''.join(struct.pack('<H', ord(u) if len(u) == 1 and ord(u) < 65536 else n)
+                                 for n, u in enumerate(upper))))
+# A journal with nothing to replay, and room for the copy of the first records.
 log = b''
 for copy in range(2):
-    page = bytearray(CLUSTER)
-    struct.pack_into('<4sHHQIIHHH', page, 0, b'RSTR', 30, 9, 0, CLUSTER, CLUSTER, 48, 1, 1)
+    page = bytearray(BLOCK)
+    struct.pack_into('<4sHHQIIHHH', page, 0, b'RSTR', 30, 9, 0, BLOCK, BLOCK, 48, 1, 1)
     struct.pack_into('<QHHHH', page, 48, 100 + copy, 1, 0, 0xffff, 0)
     log += protect(page)
-record(2, store(0x80, log + b'\xff' * CLUSTER * 14))
+record(2, store(0x80, log + b'\xff' * BLOCK * 14))
 mirror = allocate(1)
 record(1, mapped(0x80, [(mirror, 1)], CLUSTER))
 mft_clusters = clusters(number * RECORD)
 mft, bitmap = allocate(mft_clusters), allocate(1)
-bits = (1 << next_cluster) - 1
+bits = sum(1 << n for n in used)
 image[bitmap * CLUSTER:(bitmap + 1) * CLUSTER] = bits.to_bytes(CLUSTER, 'little')
 record(6, mapped(0x80, [(bitmap, 1)], (TOTAL + 7) // 8))
 record(0, mapped(0x80, [(mft, mft_clusters)], number * RECORD))
 for at, block in records.items():
     image[mft * CLUSTER + at * RECORD:mft * CLUSTER + (at + 1) * RECORD] = block
-for at in range(4):
-    image[mirror * CLUSTER + at * RECORD:mirror * CLUSTER + (at + 1) * RECORD] = records[at]
+for at in range(CLUSTER // RECORD):
+    image[mirror * CLUSTER + at * RECORD:mirror * CLUSTER + (at + 1) * RECORD] = records.get(at, bytes(RECORD))
 boot = bytearray(512)
 boot[3:11] = b'NTFS    '
-struct.pack_into('<HB', boot, 11, 512, 8)
-struct.pack_into('<QQQbxxxB', boot, 40, TOTAL * 8, mft, mirror, -10, 1)
+struct.pack_into('<HB', boot, 11, 512, CLUSTER // 512)
+struct.pack_into('<QQQbxxxB', boot, 40, TOTAL * CLUSTER // 512, mft, mirror, -10, 1)
 struct.pack_into('<Q', boot, 72, 0x1234567890abcdef)
 boot[510:] = b'\x55\xaa'
 image[:512] = boot
@@ -195,4 +204,4 @@ with open(sys.argv[1], 'wb') as f:
     f.write(image)
 with open(sys.argv[2], 'w', encoding='utf-8') as f:
     f.write('\n'.join(sums) + '\n')
-print(f'free: {(TOTAL - next_cluster) * CLUSTER}')
+print(f'free: {(TOTAL - len(used)) * CLUSTER}')

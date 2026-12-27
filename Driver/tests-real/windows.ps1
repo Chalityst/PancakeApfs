@@ -25,7 +25,9 @@ compact /c "$p\packed" | Out-Null
 [IO.File]::WriteAllText("$p\packed\numbers.txt", ((1..300000) -join "`n"))
 [IO.File]::WriteAllBytes("$p\packed\random.bin", (New-Bytes 3000000))
 [IO.File]::WriteAllBytes("$p\packed\mixed.bin", [byte[]]((New-Bytes 100000) + [byte[]]::new(900000) + (New-Bytes 70000)))
-$f = [IO.File]::Create("$p\sparse.bin"); fsutil sparse setflag "$p\sparse.bin"
+[IO.File]::WriteAllBytes("$p\sparse.bin", [byte[]]::new(0)); fsutil sparse setflag "$p\sparse.bin"
+if ($LASTEXITCODE) { throw 'could not make a sparse file' }
+$f = [IO.File]::OpenWrite("$p\sparse.bin")
 $f.Position = 30000000; $f.WriteByte(9); $f.Close()
 $a = [IO.File]::Create("$p\pieces1"); $b = [IO.File]::Create("$p\pieces2")
 1..400 | ForEach-Object { $x = New-Bytes 9000; $a.Write($x, 0, 9000); $a.Flush($true); $b.Write($x, 0, 5000); $b.Flush($true) }
@@ -48,14 +50,23 @@ if ($diff) { $diff | Select-Object -First 20 | Out-Host; throw 'files differ' }
 # Change files, then let Windows check the volume and read them back.
 function Set-Part([string]$name, [int]$at, [byte[]]$data) {
     [IO.File]::WriteAllBytes("$t\part", $data)
-    cmd /c "`"$Bin`" write `"$vhd@$offset`" $name $at < `"$t\part`""
+    cmd /c "`"$Bin`" write `"$vhd@$offset`" `"$($name.Replace('\', '/'))`" $at < `"$t\part`""
     if ($LASTEXITCODE) { throw "writing to $name failed" }
     $copy = "$t\out\$name"
-    $all = [IO.File]::ReadAllBytes($copy); $data.CopyTo($all, $at); [IO.File]::WriteAllBytes($copy, $all)
+    $all = [IO.File]::ReadAllBytes($copy)
+    if ($at + $data.Length -gt $all.Length) { [Array]::Resize([ref]$all, $at + $data.Length) }
+    $data.CopyTo($all, $at); [IO.File]::WriteAllBytes($copy, $all)
 }
 Set-Part 'small.txt' 1 ([byte[]](77, 65))
 Set-Part 'large.bin' 5000001 (New-Bytes 300000)
 Set-Part 'pieces1' 4000 (New-Bytes 1000000)
+# Make files larger: out of an empty one, out of a small one, after a gap, and in a large folder.
+Set-Part 'empty' 0 (New-Bytes 3)
+Set-Part 'empty' 3 (New-Bytes 70000)
+Set-Part 'small.txt' 5 (New-Bytes 400)
+Set-Part 'small.txt' 9000 (New-Bytes 5000)
+Set-Part 'large.bin' 20000000 (New-Bytes 3000000)
+Set-Part 'many\file with a long name 1234.txt' 2 (New-Bytes 20000)
 # The other name of the same file.
 Copy-Item "$t\out\small.txt" "$t\out\a\b\link.txt" -Force
 $want = Get-Hashes "$t\out"

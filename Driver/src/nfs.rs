@@ -34,7 +34,7 @@ pub struct Server {
     gid: u32,
     free: u64,
     root: u64,
-    // The volume never changes while it is served, so nothing here can go out of date.
+    // The image is locked against changes while it is served, so nothing here can go out of date.
     files: Mutex<HashMap<u64, Arc<File>>>,
     folders: Mutex<HashMap<u64, Arc<Folder>>>,
 }
@@ -43,7 +43,7 @@ struct Folder {
     parent: u64,
     /// Sorted by name.
     entries: Vec<Entry>,
-    folded: HashMap<String, usize>,
+    folded: HashMap<Vec<u16>, usize>,
 }
 
 /// An NFS error code.
@@ -230,7 +230,7 @@ impl Server {
         entries.retain(|e| !matches!(e.name.as_str(), "" | "." | "..") && !e.name.contains(['/', '\0']));
         let mut folded = HashMap::with_capacity(entries.len());
         for (i, entry) in entries.iter().enumerate() {
-            folded.entry(fold(&entry.name)).or_insert(i);
+            folded.entry(self.volume.fold(&compose(&entry.name))).or_insert(i);
         }
         let folder = Arc::new(Folder { parent: self.volume.parent(&file)?, entries, folded });
         remember(&self.folders, CACHED_FOLDERS, reference, &folder);
@@ -294,7 +294,7 @@ impl Server {
             let found = match name {
                 "." => directory,
                 ".." => folder.parent,
-                _ => folder.find(name).ok_or(Status(NO_ENTRY))?.reference,
+                _ => folder.find(&self.volume, name).ok_or(Status(NO_ENTRY))?.reference,
             };
             let file = self.file(found)?;
             let mut out = Vec::new();
@@ -437,10 +437,10 @@ impl Server {
 
 impl Folder {
     /// An exact match wins over one that ignores case and the way accents are encoded.
-    fn find(&self, name: &str) -> Option<&Entry> {
+    fn find(&self, volume: &Volume, name: &str) -> Option<&Entry> {
         match self.entries.binary_search_by(|e| e.name.as_str().cmp(name)) {
             Ok(i) => Some(&self.entries[i]),
-            Err(_) => self.folded.get(&fold(name)).map(|i| &self.entries[*i]),
+            Err(_) => self.folded.get(&volume.fold(&compose(name))).map(|i| &self.entries[*i]),
         }
     }
 }
@@ -475,10 +475,6 @@ fn unix_time(windows: u64) -> (u32, u32) {
             Err(_) => (u32::MAX, 0),
         },
     }
-}
-
-fn fold(name: &str) -> String {
-    compose(name).to_uppercase()
 }
 
 /// Finder may ask for "é" as "e" and an accent, while Windows stores one character.
@@ -596,6 +592,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn accents_match_however_they_are_encoded() {
-        assert_eq!(fold("Caf\u{e9}"), fold("cafe\u{301}"));
+        assert_eq!(compose("Caf\u{e9}"), compose("Cafe\u{301}"));
     }
 }

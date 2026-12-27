@@ -6,9 +6,13 @@ pub const ROOT: u64 = 5;
 pub(crate) const MFT_REF_MASK: u64 = (1 << 48) - 1;
 const COMPRESSED: u16 = 0x0001;
 const ENCRYPTED: u16 = 0x4000;
+const UPPERCASE: u64 = 10;
 const FIRST_USER_RECORD: u64 = 16;
 /// The cluster bitmap's record.
-const VOLUME_BITMAP: u64 = 6;
+pub(crate) const VOLUME_BITMAP: u64 = 6;
+/// Volume flags: needs a check, resize the journal, upgrade, delete the change journal, repair object ids,
+/// a check is running, changed by a check.
+const NEEDS_WINDOWS: u16 = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020 | 0x4000 | 0x8000;
 /// Set in the tag of links, whose contents are somewhere else.
 const LINK_TAG: u32 = 0x2000_0000;
 /// Files that Windows stores in its CompactOS format look like holes.
@@ -22,6 +26,8 @@ pub struct Volume {
     pub(crate) clusters: u64,
     pub(crate) record_size: usize,
     pub(crate) mft: Attribute,
+    /// The capital form of every UTF-16 unit.
+    uppercase: Vec<u16>,
 }
 
 pub struct File {
@@ -31,7 +37,7 @@ pub struct File {
     pub modified: u64,
     pub changed: u64,
     pub accessed: u64,
-    attributes: Vec<Attribute>,
+    pub(crate) attributes: Vec<Attribute>,
 }
 
 #[derive(Debug, Clone)]
@@ -44,6 +50,7 @@ pub struct Entry {
 pub struct Info {
     pub label: String,
     pub version: (u8, u8),
+    /// The volume was not closed cleanly, or Windows still has work to do on it.
     pub dirty: bool,
     pub hibernated: bool,
     pub size: u64,
@@ -92,6 +99,7 @@ impl Volume {
             clusters: u64_at(&boot, 40)? / per_cluster,
             record_size: record_size as usize,
             mft,
+            uppercase: Vec::new(),
         };
         if let Some(list) = list {
             // Each later part of a fragmented MFT is described inside an earlier part.
@@ -111,7 +119,18 @@ impl Volume {
                 append(&mut volume.mft, part)?;
             }
         }
+        volume.uppercase = volume.read_uppercase().unwrap_or_else(simple_uppercase);
         Ok(volume)
+    }
+
+    fn read_uppercase(&self) -> Option<Vec<u16>> {
+        let table = self.read_file(&self.file(UPPERCASE).ok()?, 0, 1 << 17).ok()?;
+        (table.len() == 1 << 17).then(|| table.chunks(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect())
+    }
+
+    /// A name in the form that Windows compares: names are the same if these are equal.
+    pub fn fold(&self, name: &str) -> Vec<u16> {
+        name.encode_utf16().map(|unit| self.uppercase[unit as usize]).collect()
     }
 
     fn record(&self, number: u64) -> Result<Record> {
@@ -203,6 +222,10 @@ impl Volume {
 
     pub fn size(&self) -> u64 {
         self.clusters.saturating_mul(self.cluster)
+    }
+
+    pub(crate) fn attribute_size(&self, a: &Attribute) -> u64 {
+        a.size()
     }
 
     /// Free space in bytes. Reads the whole cluster bitmap.
@@ -358,11 +381,17 @@ impl Volume {
         let mut reference = ROOT;
         for part in path.split('/').filter(|p| !p.is_empty()) {
             let entries = self.list(&self.file(reference)?)?;
-            let entry = entries
-                .iter()
-                .find(|e| e.name == part)
-                .or_else(|| entries.iter().find(|e| e.name.to_uppercase() == part.to_uppercase()))
-                .ok_or(Error::NotFound)?;
+            let mut same = entries.iter().filter(|e| self.fold(&e.name) == self.fold(part));
+            let entry = match entries.iter().find(|e| e.name == part) {
+                Some(exact) => exact,
+                None => {
+                    let entry = same.next().ok_or(Error::NotFound)?;
+                    if same.next().is_some() {
+                        return Err(Error::Refused("several names differ only in upper and lower case"));
+                    }
+                    entry
+                }
+            };
             reference = entry.reference;
         }
         Ok(reference)
@@ -380,8 +409,9 @@ impl Volume {
         let details = self.read_all(details, 1024)?;
         let hibernated = match self.find("hiberfil.sys") {
             Ok(f) => {
-                let start = self.read_file(&f, 0, 4)?;
-                start.eq_ignore_ascii_case(b"hibr")
+                // A drive without Windows on it has only a short file.
+                let start = self.read_file(&f, 0, 4096)?;
+                start.len() < 4096 || start[..4].eq_ignore_ascii_case(b"hibr")
             }
             Err(Error::NotFound) => false,
             Err(e) => return Err(e),
@@ -389,7 +419,7 @@ impl Volume {
         Ok(Info {
             label: utf16_at(&label, 0, label.len() / 2)?,
             version: (u8_at(&details, 8)?, u8_at(&details, 9)?),
-            dirty: u16_at(&details, 10)? & 1 != 0,
+            dirty: u16_at(&details, 10)? & NEEDS_WINDOWS != 0,
             hibernated,
             size: self.size(),
         })
@@ -412,6 +442,15 @@ impl Attribute {
             Content::Mapped { size, .. } => *size,
         }
     }
+}
+
+fn simple_uppercase() -> Vec<u16> {
+    let upper = |unit: u16| {
+        let mut all = char::from_u32(unit as u32)?.to_uppercase();
+        let first = u16::try_from(all.next()? as u32).ok()?;
+        all.next().is_none().then_some(first)
+    };
+    (0..=u16::MAX).map(|unit| upper(unit).unwrap_or(unit)).collect()
 }
 
 fn append(first: &mut Attribute, part: Attribute) -> Result<()> {
