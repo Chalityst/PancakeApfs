@@ -286,6 +286,25 @@ fn unsafe_volumes_are_refused() {
 }
 
 #[test]
+fn closing_an_image_frees_it_at_once() {
+    // A program that is just being started holds copies of all open files for a moment.
+    let image = Image::new("closing");
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = std::process::Command::new("true").current_dir("/").status();
+                }
+            });
+        }
+        let failed = (0..1000).filter(|_| image.writer().is_err()).count();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(failed, 0);
+    });
+}
+
+#[test]
 fn damaged_files_are_not_changed() {
     let reject = |image: &Image| {
         let before = std::fs::read(&image.0).unwrap();

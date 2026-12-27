@@ -10,6 +10,13 @@ pub struct Device {
     offset: u64,
 }
 
+impl Drop for Device {
+    fn drop(&mut self) {
+        // Closing is not enough: a program started at the wrong moment can hold a copy of the open file.
+        let _ = self.file.unlock();
+    }
+}
+
 impl Device {
     /// Opens a disk or image read-only. `offset` is where the volume starts.
     pub fn open(path: &str, offset: u64) -> Result<Device> {
