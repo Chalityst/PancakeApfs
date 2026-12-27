@@ -68,8 +68,7 @@ turn_on() {
     close_own "$dev" || { echo "$dev FAIL busy"; return; }
     stop_server "$dev"
   fi
-  # Lost answers are waited for longer when that could mean lost data.
-  [[ $MODE == write ]] && { words=(write); options="rw,wsize=131072,timeo=300"; }
+  [[ $MODE == write ]] && { words=(write); options="rw,wsize=131072"; }
   # The second name is used when Paragon's driver is installed.
   case "$(info "$dev" FilesystemType)" in ntfs|ufsd_NTFS) ;; *) echo "$dev FAIL notntfs"; return ;; esac
 
@@ -104,7 +103,8 @@ turn_on() {
   [[ -e $point ]] && point="$VOLUMES/$name-$dev"
   rmdir "$point" 2>/dev/null
   mkdir "$point" 2>>"$LOG" || { give_up "$dev" mountpoint; return; }
-  if ! "$MOUNT" -t nfs -o "$options,vers=3,tcp,port=$port,mountport=$port,soft,locallocks,noresvport,rsize=131072,nosuid,nodev" \
+  # Slow and sleeping disks need time. Without dumbtimer, macOS shortens the 30 seconds after a few quick answers.
+  if ! "$MOUNT" -t nfs -o "$options,vers=3,tcp,port=$port,mountport=$port,soft,locallocks,noresvport,timeo=300,dumbtimer,rsize=131072,nosuid,nodev" \
       "localhost:/$dev" "$point" >>"$LOG" 2>&1; then
     rmdir "$point" 2>/dev/null
     give_up "$dev" mount; return

@@ -40,7 +40,7 @@ start() {
   "$BIN" serve "$I" "$(id -u):$(id -g)" write >"$T/port" 2>>"$T/log" & PID=$!
   for _ in $(seq 100); do [[ -s $T/port ]] && break; sleep 0.1; done
   PORT=$(awk '/^port /{print $2}' "$T/port"); [[ -n $PORT ]] || { cat "$T/log"; fail "no server"; }
-  /sbin/mount -t nfs -o "vers=3,tcp,port=$PORT,mountport=$PORT,soft,locallocks,noresvport,nobrowse,rsize=524288,wsize=524288,nosuid,nodev" \
+  /sbin/mount -t nfs -o "vers=3,tcp,port=$PORT,mountport=$PORT,soft,locallocks,noresvport,nobrowse,timeo=300,dumbtimer,rsize=524288,wsize=524288,nosuid,nodev" \
     localhost:/ "$M"
 }
 stop() { umount "$M"; kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; PID=; }

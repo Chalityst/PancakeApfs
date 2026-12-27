@@ -60,6 +60,7 @@ serving() { if [[ -s $T/pid ]] && kill -0 "$(cat "$T/pid")" 2>/dev/null; then ec
 reset; check "opens a drive" "$(run on 501 20 disk1s4)" "disk1s4 OK"
 check "server gets the disk and the user" "$(has '^pancake-ntfs serve /dev/rdisk1s4 501:20$')" yes
 check "mounted read-only" "$(has '^mount -t nfs -o ro,')" yes
+check "slow disks get time" "$(has ',timeo=300,dumbtimer,')" yes
 check "mount point uses label" "$(has '/Volumes/Local Disk$')" yes
 check "server keeps running" "$(serving)" yes
 : > "$T/calls"; check "already open" "$(run on 501 20 disk1s4)" "disk1s4 OK"

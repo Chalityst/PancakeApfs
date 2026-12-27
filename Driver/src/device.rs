@@ -230,9 +230,14 @@ mod disk {
 }
 
 /// For tests only: adds each write to the file named by PANCAKE_RECORD, to replay interruptions and count bytes.
+/// PANCAKE_SLOW is how many milliseconds a flush takes, like on a slow disk.
 #[cfg(feature = "record")]
 fn record(kind: u8, at: u64, data: &[u8]) {
     use std::io::Write;
+    if kind != b'W' {
+        let slow = std::env::var("PANCAKE_SLOW").map_or(0, |time| time.parse().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(slow));
+    }
     static FILE: std::sync::OnceLock<Option<File>> = std::sync::OnceLock::new();
     let file = FILE.get_or_init(|| std::env::var_os("PANCAKE_RECORD").map(|path| File::create(path).unwrap()));
     if let Some(mut file) = file.as_ref() {

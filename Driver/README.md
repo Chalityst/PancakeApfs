@@ -36,7 +36,7 @@ To open an image in Finder, start the server and leave it running. It prints a p
 Then, in another terminal, with that number as `PORT`:
 
     mkdir -p ~/pancake
-    mount -t nfs -o ro,vers=3,tcp,port=PORT,mountport=PORT,soft,locallocks,noresvport localhost:/ ~/pancake
+    mount -t nfs -o ro,vers=3,tcp,port=PORT,mountport=PORT,soft,locallocks,noresvport,timeo=300,dumbtimer localhost:/ ~/pancake
 
 Run `umount ~/pancake` before you stop the server.
 

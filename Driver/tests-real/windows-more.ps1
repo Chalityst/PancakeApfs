@@ -53,11 +53,12 @@ function New-Raw([string]$vhd, [string]$raw) {
     python $replay unpack $vhd $raw
     if ($LASTEXITCODE) { throw 'unpacking failed' }
 }
-function Add-Folders {
+function Add-Folders([bool]$journal = $true) {
     New-Item -ItemType Directory "$p\many", "$p\quiet" | Out-Null
     1..1500 | ForEach-Object { [IO.File]::WriteAllText("$p\many\file with a long name $_.txt", "file $_") }
     1..100 | ForEach-Object { [IO.File]::WriteAllBytes("$p\quiet\$_", (New-Bytes 9000)) }
     [IO.File]::WriteAllBytes("$p\large.bin", (New-Bytes 5000000))
+    if (-not $journal) { return }
     # The list of changes that Windows keeps on most real drives.
     fsutil usn createjournal m=33554432 a=4194304 $p | Out-Null
     if ($LASTEXITCODE) { throw 'no change journal' }
@@ -123,7 +124,7 @@ if ($Mode -eq 'power') {
 
 if ($Mode -eq 'large') {
     New-Disk "$t\large.vhd" 1000000 'expandable'
-    Add-Folders
+    Add-Folders $false # its journal would leave free space near the start
     # Fill the volume, without writing anything, and then free only space that is far into it.
     New-Item -ItemType Directory "$p\filler" | Out-Null
     foreach ($size in 700e9, 50e9, 10e9, 1e9, 100e6, 10e6) {
