@@ -43,7 +43,8 @@ reason() {
     *'is hibernated'*) echo hibernated ;;
     *'write-protected'*) echo protected ;;
     *'in use'*) echo busy ;;
-    *) echo server ;;
+    *'error: '*) echo server ;;
+    *) echo start ;; # it never got as far as looking at the disk
   esac
 }
 
@@ -82,7 +83,8 @@ turn_on() {
 
   # The server opens the disk as root, then continues as the user.
   out=$(mktemp) || { give_up "$dev" server; return; }
-  nohup "$DRIVER" serve "/dev/r$dev" "$OWNER:$GROUP" ${words[@]+"${words[@]}"} </dev/null >"$out" 2>&1 &
+  # Not with nohup: it refuses to run behind the password prompt of macOS.
+  (trap '' HUP; exec "$DRIVER" serve "/dev/r$dev" "$OWNER:$GROUP" ${words[@]+"${words[@]}"}) </dev/null >"$out" 2>&1 &
   pid=$!
   disown "$pid" # no message when it is stopped
   for ((i = 0; i < 300; i++)); do

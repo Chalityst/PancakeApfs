@@ -149,6 +149,7 @@ enum DriveService {
         case "unclean": return "Windows did not close this drive cleanly, so changing it is not safe. In Windows, run “chkdsk /f” on it, then choose Shut Down with Fast Startup off. You can still open it read-only."
         case "hibernated": return "Windows is hibernated on this drive, so changing it is not safe. In Windows, turn off Fast Startup, then choose Shut Down. You can still open it read-only."
         case "protected": return "The drive is write-protected. You can still open it read-only."
+        case "start": return "The driver did not start. This says nothing about the drive. The Log page has more."
         case "mount": return "macOS could not connect to the driver. The Log page has more."
         case "driver": return "The NTFS driver is missing from the app. Install PancakeApfs again from the .dmg."
         case "notntfs": return "This is not an NTFS drive."

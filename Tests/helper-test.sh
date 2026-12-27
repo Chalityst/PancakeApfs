@@ -77,6 +77,7 @@ reset; echo "error: Operation not permitted (os error 1)" > "$T/error"
 check "denied access reported" "$(run on 501 20 disk1s4)" "disk1s4 FAIL denied"
 check "denied drive goes back to macOS" "$(has 'diskutil mount /dev/disk1s4')" yes
 reset; echo "error: damaged" > "$T/error"; check "driver error reported" "$(run on 501 20 disk1s4)" "disk1s4 FAIL server"
+reset; echo "nohup: broken" > "$T/error"; check "a driver that does not start is not blamed on the drive" "$(run on 501 20 disk1s4)" "disk1s4 FAIL start"
 reset; touch "$T/nomount"; check "mount error reported" "$(run on 501 20 disk1s4)" "disk1s4 FAIL mount"
 check "failed mount leaves no folder" "$(ls "$T/Volumes")" ""
 check "failed mount leaves no server" "$(serving)" no
