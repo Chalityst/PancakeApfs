@@ -6,7 +6,7 @@ replay.py apply DISK RECORD [SEED]   DISK is a raw image or a growing VHD. With 
                                      Disks write pages of TEAR bytes (4096) as a whole.
 replay.py unpack VHD RAW             Makes a raw image (with holes, where RAW allows them) from a growing VHD.
 """
-import os, random, struct, sys
+import os, random, struct, subprocess, sys
 
 
 class Raw:
@@ -105,8 +105,12 @@ def main():
         growing = f.read(8) == b'conectix'
     if command == 'unpack':
         vhd = Vhd(disk)
-        with open(other, 'r+b' if os.path.exists(other) else 'w+b') as out:
-            out.truncate(vhd.size)
+        open(other, 'ab').close()
+        if os.name == 'nt':  # Python would write zeros up to the end
+            subprocess.run(['fsutil', 'file', 'seteof', other, str(vhd.size)], check=True)
+        else:
+            os.truncate(other, vhd.size)
+        with open(other, 'r+b') as out:
             for n, start in enumerate(vhd.blocks):
                 if start != 0xffffffff:
                     out.seek(n * vhd.block)

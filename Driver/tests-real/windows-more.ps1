@@ -8,6 +8,7 @@ param([string]$Mode, [string]$Bin, [string]$Out)
 $ErrorActionPreference = 'Stop'
 $t = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid())
 New-Item -ItemType Directory $t | Out-Null
+if ($Out) { $Out = [IO.Path]::GetFullPath($Out) }
 $replay = "$PSScriptRoot\replay.py"
 $p = 'P:'
 function Invoke-DiskPart([string[]]$lines) {
@@ -32,7 +33,7 @@ function Test-Volume([string]$when) {
 }
 function Get-Sums([string]$root) {
     $sums = @{}
-    Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object FullName -NotMatch 'System Volume Information|RECYCLE' |
+    Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object FullName -NotMatch 'System Volume Information|RECYCLE' |
         ForEach-Object { $sums[$_.FullName.Substring($root.Length).TrimStart('\').Replace('\', '/')] = (Get-FileHash -LiteralPath $_.FullName).Hash }
     $sums
 }
@@ -101,7 +102,7 @@ if ($Mode -eq 'power') {
             $old = "many/file with a long name $($_ * 3 + 1).txt"
             if ($after[$old] -ne $before[$old] -and $after["new/moved $_"] -ne $before[$old]) { throw "seed ${seed}: $old got lost" }
         }
-        $lost = @($after.Keys | Where-Object { $_ -match '^found\.' }).Count
+        $lost = @(Get-ChildItem "$p\found.*" -Force -Directory | Get-ChildItem -Force -Recurse).Count
         "ok   seed ${seed}, pages of $($env:TEAR): $what; marked: $dirty, problems: $problems, in lost and found: $lost"
         Dismount-Disk "$t\crash.vhd"; Remove-Item "$t\crash.vhd"
     }
